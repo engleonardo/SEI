@@ -3,6 +3,13 @@
 Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o projeto usa [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.8.2.1] - 2026-11-30
+
+### Corrigido
+
+- **Firefox desktop mínimo 115 (ESR)**: o manifest do Firefox passou a declarar `strict_min_version: 115.0`, permitindo instalar no Firefox 115.41.0. A versão do pacote/repositório continua **1.8.2**; apenas o manifest do Firefox usa 1.8.2.1. Android continua 142+.
+- No Firefox 115–126 o login por aba pode exigir liberação manual do host `engleonardo.github.io`; a opção **APP-KEY/TOKEN manual** continua disponível.
+
 ## [1.8.2] - 2026-11-30
 
 ### Corrigido

@@ -1,5 +1,7 @@
 import { defineConfig } from 'wxt';
 
+const FIREFOX_MANIFEST_VERSION = '1.8.2.1';
+
 export default defineConfig({
   srcDir: 'src',
   manifestVersion: 3,
@@ -9,6 +11,8 @@ export default defineConfig({
     excludeSources: ['*.lnk'],
   },
   manifest: ({ browser }) => ({
+    // Correção só do Firefox para o 115 (a 1.8.2 já está publicada na AMO).
+    ...(browser === 'firefox' ? { version: FIREFOX_MANIFEST_VERSION } : {}),
     name: '__MSG_extensionName__',
     short_name: 'SEI Flow',
     description: '__MSG_extensionDescription__',
