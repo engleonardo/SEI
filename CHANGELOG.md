@@ -3,6 +3,20 @@
 Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o projeto usa [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.8.2] - 2026-11-30
+
+### Corrigido
+
+- **Destino/lista padrão agora é sincronizado imediatamente** com o quadro de configuração do Trello; ao abrir em outro navegador, a lista padrão aparece sem precisar recarregar.
+- **Tela de Opções atualiza após o pull**: destino, lista e regras refletem o que veio da conta, não só o tema.
+- **Backup importado agora é enviado ao Trello**, em vez de ficar só no navegador local.
+- **Modelos de checklist não são apagados** ao puxar uma configuração antiga que ainda não tinha o campo de modelos.
+- **Cancelar a edição de um item da checklist com Esc** não salva o texto por engano.
+
+### Alterado
+
+- Dependências de desenvolvimento atualizadas (`@playwright/test`, `@testing-library/user-event`, `prettier`, `typescript-eslint` e `vitest`).
+
 ## [1.8.1] - 2026-11-27
 
 ### Adicionado
