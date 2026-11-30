@@ -1,6 +1,15 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'wxt';
 
-const FIREFOX_MANIFEST_VERSION = '1.8.2.1';
+const packageVersion = (
+  JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as {
+    version: string;
+  }
+).version;
+
+// Hotfix só do Firefox enquanto o pacote estiver em 1.8.2. Em versões futuras,
+// o WXT volta a derivar a versão do package.json normalmente.
+const FIREFOX_MANIFEST_VERSION = packageVersion === '1.8.2' ? '1.8.2.1' : null;
 
 export default defineConfig({
   srcDir: 'src',
@@ -12,7 +21,9 @@ export default defineConfig({
   },
   manifest: ({ browser }) => ({
     // Correção só do Firefox para o 115 (a 1.8.2 já está publicada na AMO).
-    ...(browser === 'firefox' ? { version: FIREFOX_MANIFEST_VERSION } : {}),
+    ...(browser === 'firefox' && FIREFOX_MANIFEST_VERSION
+      ? { version: FIREFOX_MANIFEST_VERSION }
+      : {}),
     name: '__MSG_extensionName__',
     short_name: 'SEI Flow',
     description: '__MSG_extensionDescription__',
