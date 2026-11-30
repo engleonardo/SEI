@@ -98,7 +98,14 @@ function App() {
     if (settings) setThemePreference(settings.theme);
   }, [settings]);
 
-  useEffect(() => watchSettings((next) => setThemePreference(next.theme)), []);
+  useEffect(
+    () =>
+      watchSettings((next) => {
+        setThemePreference(next.theme);
+        setSettings(next);
+      }),
+    [],
+  );
 
   const dark = settings?.theme === 'dark';
 
@@ -115,7 +122,9 @@ function App() {
 
   const reloadBoards = useCallback(async (): Promise<Settings | null> => {
     try {
-      void callRpc('sync:config', { force: false }).catch(() => null);
+      // Espera o pull terminar antes de ler as configurações; assim o destino
+      // e as regras já aparecem corretos ao abrir em outro navegador.
+      await callRpc('sync:config', { force: true }).catch(() => null);
       const current = await callRpc('settings:get', undefined);
       setSettings(current);
       void hasBroadSiteAccess().then(setSitePermission);

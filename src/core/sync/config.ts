@@ -160,7 +160,7 @@ function parseRemote(json: string): RemoteConfig | null {
       updatedAt: parsed.updatedAt,
       rules: Array.isArray(parsed.rules) ? parsed.rules : [],
       settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {},
-      templates: Array.isArray(parsed.templates) ? parsed.templates : [],
+      templates: Array.isArray(parsed.templates) ? parsed.templates : undefined,
     };
   } catch {
     return null;
@@ -306,7 +306,10 @@ function isMeaningful(config: RemoteConfig): boolean {
 
 async function applyRemote(config: RemoteConfig): Promise<void> {
   await saveRules(Array.isArray(config.rules) ? config.rules : []);
-  await replaceChecklistTemplates(config.templates);
+  // Configuração antiga (1.8.0) não tem modelos; nesse caso preserva os locais.
+  if (Array.isArray(config.templates)) {
+    await replaceChecklistTemplates(config.templates);
+  }
   const patch: Partial<Settings> = {};
   for (const key of DESTINATION_KEYS) {
     const value = config.settings?.[key];
@@ -416,10 +419,19 @@ let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingPush = false;
 
 /** Agenda um push depois de mudanças em regras/destino (debounce). */
-export function queueConfigSync(): void {
+export function queueConfigSync(options: { immediate?: boolean } = {}): void {
   pendingPush = true;
   void markDirty().catch(() => undefined);
-  if (pushTimer) clearTimeout(pushTimer);
+  if (pushTimer) {
+    clearTimeout(pushTimer);
+    pushTimer = null;
+  }
+  if (options.immediate) {
+    // Destino/lista padrão precisa ir para o quadro de configuração agora:
+    // não pode depender do debounce se a aba for fechada em seguida.
+    void pushConfigNow().catch(() => undefined);
+    return;
+  }
   pushTimer = setTimeout(() => {
     pushTimer = null;
     void pushConfigNow().catch(() => undefined);
