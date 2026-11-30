@@ -18,7 +18,7 @@ O **Painel SEI Flow** é a página inicial da extensão: reúne prazos, etiqueta
 
 Para desenvolver, gere o build com `npm run build` e carregue a pasta `.output/chrome-mv3` em `chrome://extensions` (ou `edge://extensions`) com o **Modo desenvolvedor** ativado. No Firefox, use `about:debugging` → **Carregar extensão temporária** e selecione o `manifest.json` da pasta `.output/firefox-mv3`.
 
-> **Firefox:** requer **128 ou superior** no desktop (Android: 142+).
+> **Firefox:** requer **115 ou superior** no desktop (Android: 142+). No Firefox 115–126, o login por aba pode exigir liberação manual do host `engleonardo.github.io`; se não concluir, use a opção **APP-KEY/TOKEN manual** em Opções → Conexão.
 
 ## O que você resolve com o SEI Flow
 
