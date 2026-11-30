@@ -416,10 +416,19 @@ let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingPush = false;
 
 /** Agenda um push depois de mudanças em regras/destino (debounce). */
-export function queueConfigSync(): void {
+export function queueConfigSync(options: { immediate?: boolean } = {}): void {
   pendingPush = true;
   void markDirty().catch(() => undefined);
-  if (pushTimer) clearTimeout(pushTimer);
+  if (pushTimer) {
+    clearTimeout(pushTimer);
+    pushTimer = null;
+  }
+  if (options.immediate) {
+    // Destino/lista padrão precisa ir para o quadro de configuração agora:
+    // não pode depender do debounce se a aba for fechada em seguida.
+    void pushConfigNow().catch(() => undefined);
+    return;
+  }
   pushTimer = setTimeout(() => {
     pushTimer = null;
     void pushConfigNow().catch(() => undefined);

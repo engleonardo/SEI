@@ -125,7 +125,7 @@ const handlers = {
         'defaultListId' in payload ||
         'defaultListName' in payload)
     ) {
-      queueConfigSync();
+      queueConfigSync({ immediate: true });
     }
     return next;
   },

@@ -1,0 +1,125 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { browser } from 'wxt/browser';
+import { pushConfigNow, queueConfigSync, syncConfig } from './config';
+import { getSettings, saveSettings } from '../storage/settings';
+
+const trello = vi.hoisted(() => ({
+  boards: [] as Array<{ id: string; name: string }>,
+  lists: [] as Array<{ id: string; name: string; boardId: string }>,
+  cards: [] as Array<{ id: string; name: string; desc: string; idList: string; boardId: string }>,
+  sequence: 0,
+}));
+
+vi.mock('../auth/credentials', () => ({
+  loadTrelloCredentials: async () => ({ key: 'key', token: 'token' }),
+}));
+
+vi.mock('../trello/client', () => ({
+  TrelloClient: class {
+    async get<T>(path: string): Promise<T> {
+      if (path === '/members/me/boards') return [...trello.boards] as T;
+      const lists = path.match(/^\/boards\/([^/]+)\/lists$/);
+      if (lists) {
+        return trello.lists.filter((item) => item.boardId === lists[1]) as T;
+      }
+      const cards = path.match(/^\/boards\/([^/]+)\/cards$/);
+      if (cards) {
+        return trello.cards.filter((item) => item.boardId === cards[1]) as T;
+      }
+      throw new Error(`GET inesperado: ${path}`);
+    }
+
+    async post<T>(path: string, body: Record<string, unknown>): Promise<T> {
+      if (path === '/boards') {
+        const board = { id: 'board-1', name: String(body.name) };
+        trello.boards.push(board);
+        return board as T;
+      }
+      if (/^\/boards\/[^/]+\/lists$/.test(path)) {
+        const list = {
+          id: 'list-config',
+          name: String(body.name),
+          boardId: 'board-1',
+        };
+        trello.lists.push(list);
+        return list as T;
+      }
+      if (path === '/cards') {
+        trello.sequence += 1;
+        const card = {
+          id: `card-${trello.sequence}`,
+          name: String(body.name),
+          desc: String(body.desc),
+          idList: String(body.idList),
+          boardId: 'board-1',
+        };
+        trello.cards.push(card);
+        return card as T;
+      }
+      throw new Error(`POST inesperado: ${path}`);
+    }
+
+    async put<T>(): Promise<T> {
+      return undefined as T;
+    }
+
+    async delete(path: string): Promise<void> {
+      const card = path.match(/^\/cards\/([^/]+)$/);
+      if (card) {
+        trello.cards = trello.cards.filter((item) => item.id !== card[1]);
+        return;
+      }
+      throw new Error(`DELETE inesperado: ${path}`);
+    }
+  },
+}));
+
+beforeEach(async () => {
+  await browser.storage.local.clear();
+  trello.boards = [];
+  trello.lists = [];
+  trello.cards = [];
+  trello.sequence = 0;
+});
+
+describe('sincronização de configurações', () => {
+  it('envia o destino para o quadro de configuração e recupera em outro navegador', async () => {
+    await saveSettings({
+      defaultBoardId: 'board-x',
+      defaultBoardName: 'Quadro X',
+      defaultListId: 'list-x',
+      defaultListName: 'Lista X',
+    });
+
+    await pushConfigNow();
+
+    const remote = trello.cards.map((card) => card.desc).join('');
+    expect(remote).toContain('"defaultListId":"list-x"');
+    expect(remote).toContain('"defaultListName":"Lista X"');
+
+    // Outro navegador: storage local vazio, mesmo quadro de configuração no Trello.
+    await browser.storage.local.clear();
+    await syncConfig({ force: true });
+
+    const settings = await getSettings();
+    expect(settings.defaultBoardId).toBe('board-x');
+    expect(settings.defaultListId).toBe('list-x');
+    expect(settings.defaultListName).toBe('Lista X');
+  });
+
+  it('envia o destino imediatamente ao salvar, sem esperar o debounce', async () => {
+    await saveSettings({
+      defaultBoardId: 'board-y',
+      defaultBoardName: 'Quadro Y',
+      defaultListId: 'list-y',
+      defaultListName: 'Lista Y',
+    });
+
+    queueConfigSync({ immediate: true });
+
+    await vi.waitFor(() => {
+      const remote = trello.cards.map((card) => card.desc).join('');
+      expect(remote).toContain('"defaultListId":"list-y"');
+    });
+  });
+});
