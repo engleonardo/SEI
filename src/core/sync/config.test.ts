@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { browser } from 'wxt/browser';
-import { pushConfigNow, queueConfigSync, syncConfig } from './config';
+import { CONFIG_BOARD_NAME, pushConfigNow, queueConfigSync, syncConfig } from './config';
+import { listChecklistTemplates, saveChecklistTemplate } from '../storage/checklist-templates';
 import { getSettings, saveSettings } from '../storage/settings';
 
 const trello = vi.hoisted(() => ({
@@ -121,5 +122,35 @@ describe('sincronização de configurações', () => {
       const remote = trello.cards.map((card) => card.desc).join('');
       expect(remote).toContain('"defaultListId":"list-y"');
     });
+  });
+
+  it('preserva modelos locais ao puxar configuração antiga sem o campo templates', async () => {
+    await saveChecklistTemplate({ name: 'Judicial', items: ['Ler os autos'] });
+    trello.boards.push({ id: 'board-1', name: CONFIG_BOARD_NAME });
+    trello.lists.push({ id: 'list-config', name: 'config', boardId: 'board-1' });
+    trello.cards.push({
+      id: 'card-1',
+      name: 'config:0',
+      desc: JSON.stringify({
+        v: 1,
+        updatedAt: Date.now() + 10_000,
+        rules: [],
+        settings: {
+          defaultBoardId: 'board-remoto',
+          defaultBoardName: 'Quadro remoto',
+          defaultListId: 'list-remota',
+          defaultListName: 'Lista remota',
+        },
+      }),
+      idList: 'list-config',
+      boardId: 'board-1',
+    });
+
+    await syncConfig({ force: true });
+
+    const settings = await getSettings();
+    expect(settings.defaultListId).toBe('list-remota');
+    const templates = await listChecklistTemplates();
+    expect(templates.some((template) => template.name === 'Judicial')).toBe(true);
   });
 });

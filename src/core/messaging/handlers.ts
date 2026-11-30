@@ -230,6 +230,9 @@ const handlers = {
     // antigos não valem mais para o novo conjunto de configurações.
     await cacheClear();
     await clearSyncSnapshot();
+    // O backup importado também precisa chegar ao quadro de configuração
+    // para valer nos outros navegadores.
+    if (!result.settings.skipTrello) queueConfigSync({ immediate: true });
     return result;
   },
 

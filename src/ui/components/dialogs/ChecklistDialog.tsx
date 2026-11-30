@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { TrelloCard, TrelloChecklist } from '../../../core/domain/types';
 import { callRpc, errorMessage } from '../../../core/messaging/client';
 import type { ChecklistTemplate } from '../../../core/storage/checklist-templates';
@@ -36,6 +36,7 @@ export function ChecklistDialog({
     itemId: string;
     name: string;
   } | null>(null);
+  const cancelItemEdit = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -201,7 +202,16 @@ export function ChecklistDialog({
     }
   };
 
+  const beginEditItem = (checklistId: string, itemId: string, name: string) => {
+    cancelItemEdit.current = false;
+    setEditingItem({ checklistId, itemId, name });
+  };
+
   const saveItemName = async () => {
+    if (cancelItemEdit.current) {
+      cancelItemEdit.current = false;
+      return;
+    }
     if (!editingItem || busy) return;
     const name = editingItem.name.trim();
     if (!name) {
@@ -639,6 +649,7 @@ export function ChecklistDialog({
                               }
                               if (event.key === 'Escape') {
                                 event.preventDefault();
+                                cancelItemEdit.current = true;
                                 setEditingItem(null);
                               }
                             }}
@@ -682,11 +693,7 @@ export function ChecklistDialog({
                             type="button"
                             className="sf-icon-btn"
                             onClick={() =>
-                              setEditingItem({
-                                checklistId: checklist.id,
-                                itemId: item.id,
-                                name: item.name,
-                              })
+                              beginEditItem(checklist.id, item.id, item.name)
                             }
                             disabled={busy}
                             aria-label={`Editar item ${item.name}`}
