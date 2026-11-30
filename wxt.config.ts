@@ -42,11 +42,12 @@ export default defineConfig({
           browser_specific_settings: {
             gecko: {
               id: 'sei-flow@engleonardo',
-              // O login depende do content script da página de callback. Do
-              // Firefox 127 em diante as permissões de host de content_scripts
-              // são concedidas na instalação; versões anteriores exigiriam uma
-              // liberação manual do site e o login falharia sem aviso.
-              strict_min_version: '128.0',
+              // O mínimo desktop é 115 (ESR): o Firefox 115 ainda recebe
+              // assinaturas de extensão. O login por aba depende do content
+              // script da callback; em versões anteriores ao 127 o host pode
+              // exigir liberação manual, então o APP-KEY/TOKEN segue como
+              // alternativa. O Android continua com mínimo 142.
+              strict_min_version: '115.0',
               data_collection_permissions: {
                 required: ['none'],
                 optional: [],
