@@ -161,7 +161,7 @@ export class TrelloRepository {
     return list;
   }
 
-  async getLists(boardId: string, fresh = false): Promise<TrelloList[]> {
+  async getLists(boardId: string, fresh = false, strict = false): Promise<TrelloList[]> {
     const load = async () => {
       const response = await this.client.get<TrelloList[]>(`/boards/${boardId}/lists`, {
         filter: 'open',
@@ -177,6 +177,7 @@ export class TrelloRepository {
         await cacheSet(`lists:${boardId}`, lists);
         return lists;
       } catch (error) {
+        if (strict) throw error;
         const cached = await cacheGet<TrelloList[]>(`lists:${boardId}`, Number.POSITIVE_INFINITY);
         if (cached) return cached;
         throw error;
@@ -200,11 +201,11 @@ export class TrelloRepository {
     };
   }
 
-  async getBoardCards(boardId: string, fresh = false): Promise<TrelloCard[]> {
+  async getBoardCards(boardId: string, fresh = false, strict = false): Promise<TrelloCard[]> {
     const load = async () => {
       const [board, lists, raw] = await Promise.all([
         this.getBoards().then((boards) => boards.find((item) => item.id === boardId) ?? null),
-        this.getLists(boardId, fresh),
+        this.getLists(boardId, fresh, strict),
         this.client.get<TrelloCardApi[]>(`/boards/${boardId}/cards`, {
           filter: 'open',
           fields: CARD_FIELDS,
@@ -222,6 +223,7 @@ export class TrelloRepository {
         await cacheSet(`boardcards:${boardId}`, synced);
         return synced;
       } catch (error) {
+        if (strict) throw error;
         const cached = await cacheGet<TrelloCard[]>(`boardcards:${boardId}`, Number.POSITIVE_INFINITY);
         if (cached) return cached;
         throw error;
@@ -427,7 +429,7 @@ export class TrelloRepository {
       let fromDefaultBoard: TrelloCard[] = [];
       if (settings.defaultBoardId) {
         try {
-          fromDefaultBoard = await this.getBoardCards(settings.defaultBoardId, fresh);
+          fromDefaultBoard = await this.getBoardCards(settings.defaultBoardId, fresh, strict);
         } catch (error) {
           if (strict) throw error;
           fromDefaultBoard = [];
@@ -1044,7 +1046,24 @@ export class TrelloRepository {
 
     // `strict`: se a busca/consulta falhar, não usa cache velho. O processo
     // continua pendente e a regra é tentada de novo na próxima leitura.
-    const cards = await this.getAllLinkedCards(true, true);
+    const allLinked = await this.getAllLinkedCards(true, true);
+    // A busca do Trello pode não indexar um cartão recém-atualizado. Lê também
+    // os quadros das regras de novidade para não perder a regra por isso.
+    const rules = await getRules();
+    const ruleBoardIds = Array.from(
+      new Set(
+        rules
+          .filter(
+            (rule) =>
+              rule.enabled && rule.trigger.type === 'seiUpdated' && Boolean(rule.boardId),
+          )
+          .map((rule) => rule.boardId),
+      ),
+    );
+    const boardCards = await mapLimit(ruleBoardIds, 2, (boardId) =>
+      this.getBoardCards(boardId, true, true),
+    );
+    const cards = mergeById(...boardCards, allLinked);
     const relevant = cards.filter((card) => card.links.some((link) => processes.has(link)));
     if (relevant.length === 0) return { applied: 0, failedProcesses: [] };
 
