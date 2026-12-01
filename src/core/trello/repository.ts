@@ -416,16 +416,20 @@ export class TrelloRepository {
     return mergeById(direct ?? [], fromBoards);
   }
 
-  async getAllLinkedCards(fresh = false): Promise<TrelloCard[]> {
+  async getAllLinkedCards(fresh = false, strict = false): Promise<TrelloCard[]> {
     const load = async () => {
       const settings = await this.settings();
-      const searched = await this.safeSearch('description:SEI is:open');
+      const searchQuery = 'description:SEI is:open';
+      const searched = strict
+        ? await this.searchCardsRaw(searchQuery)
+        : await this.safeSearch(searchQuery);
 
       let fromDefaultBoard: TrelloCard[] = [];
       if (settings.defaultBoardId) {
         try {
           fromDefaultBoard = await this.getBoardCards(settings.defaultBoardId, fresh);
-        } catch {
+        } catch (error) {
+          if (strict) throw error;
           fromDefaultBoard = [];
         }
       }
@@ -444,6 +448,7 @@ export class TrelloRepository {
         await this.syncUnlinkedRuleBoards();
         return synced;
       } catch (error) {
+        if (strict) throw error;
         const cached = await cacheGet<TrelloCard[]>('all-linked', Number.POSITIVE_INFINITY);
         if (cached) return cached;
         throw error;
@@ -770,8 +775,19 @@ export class TrelloRepository {
     let boardLists: Array<{ id: string; name: string }> | null = null;
     if (targetListId) {
       // Nunca move para uma lista de outro quadro: a regra é presa ao quadro dela.
-      boardLists = await this.getLists(rule.boardId).catch(() => null);
-      if (!Array.isArray(boardLists) || !boardLists.some((list) => list.id === targetListId)) {
+      // Se a consulta falhar, não pode seguir sem a lista: o cartão ficaria no
+      // lugar e o processo seria marcado como tratado. Falha para tentar de novo.
+      try {
+        boardLists = await this.getLists(rule.boardId);
+      } catch (cause) {
+        throw new TrelloError(
+          'unknown',
+          cause instanceof Error
+            ? `Não foi possível conferir a lista de destino: ${cause.message}`
+            : 'Não foi possível conferir a lista de destino.',
+        );
+      }
+      if (!boardLists.some((list) => list.id === targetListId)) {
         targetListId = undefined;
       }
     }
@@ -1016,19 +1032,24 @@ export class TrelloRepository {
    * detecta novidade. Vale para todos os cartões vinculados ao processo,
    * desde que estejam no quadro da regra.
    */
-  async applySeiUpdateRules(processNumbers: string[]): Promise<{ applied: number }> {
+  async applySeiUpdateRules(
+    processNumbers: string[],
+  ): Promise<{ applied: number; failedProcesses: string[] }> {
     const processes = new Set(
       processNumbers
         .map((number) => normalizeProcessNumber(number))
         .filter((number): number is string => Boolean(number)),
     );
-    if (processes.size === 0) return { applied: 0 };
+    if (processes.size === 0) return { applied: 0, failedProcesses: [] };
 
-    const cards = await this.getAllLinkedCards(true);
+    // `strict`: se a busca/consulta falhar, não usa cache velho. O processo
+    // continua pendente e a regra é tentada de novo na próxima leitura.
+    const cards = await this.getAllLinkedCards(true, true);
     const relevant = cards.filter((card) => card.links.some((link) => processes.has(link)));
-    if (relevant.length === 0) return { applied: 0 };
+    if (relevant.length === 0) return { applied: 0, failedProcesses: [] };
 
     let applied = 0;
+    const failed = new Set<string>();
     const touched: TrelloCard[] = [];
     const counts = new Map<string, number>();
     const log: RuleLogEntry[] = [];
@@ -1050,7 +1071,10 @@ export class TrelloRepository {
           touched.push(result.card);
         }
       } catch {
-        // Uma falha isolada não interrompe as demais cartões.
+        // Mantém o processo pendente para a próxima leitura tentar de novo.
+        for (const link of card.links) {
+          if (processes.has(link)) failed.add(link);
+        }
       }
     }
 
@@ -1058,7 +1082,7 @@ export class TrelloRepository {
     if (touched.length > 0) await mergeSyncSnapshot(touched);
     await recordRuleApplications(counts, 'auto');
     await pushRuleLog(log);
-    return { applied };
+    return { applied, failedProcesses: Array.from(failed) };
   }
 
   private collectRuleRunDiff(

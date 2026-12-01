@@ -976,6 +976,68 @@ describe('TrelloRepository', () => {
     expect(currentList).toBe('list-demandas');
   });
 
+  it('mantém o processo pendente quando uma ação da regra falha', async () => {
+    mocks.settings = { ...mocks.settings, defaultBoardId: '' };
+    mocks.rules = [
+      {
+        id: 'rule-sei-fail',
+        name: 'Aguardando info atualizado vai para Demandas',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'seiUpdated', listId: 'list-aguardando' },
+        actions: [{ type: 'moveToList', listId: 'list-demandas' }],
+      },
+    ];
+
+    const failing = rawCard({
+      id: 'card-1',
+      desc: `SEI ${PROCESS}`,
+      idList: 'list-aguardando',
+      list: { id: 'list-aguardando', name: 'Aguardando info' },
+    });
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/search') return { cards: [failing] };
+      if (path === '/boards/board-1/lists') {
+        return [
+          { id: 'list-aguardando', name: 'Aguardando info' },
+          { id: 'list-demandas', name: 'Demandas' },
+        ];
+      }
+      if (path === '/boards/board-1/labels') return [];
+      if (path.startsWith('/boards/')) return [];
+      return failing;
+    });
+    vi.mocked(client.put).mockRejectedValue(new Error('falha temporária'));
+
+    const repo = repository(client);
+    const result = await repo.applySeiUpdateRules([PROCESS]);
+
+    expect(result.applied).toBe(0);
+    expect(result.failedProcesses).toContain(PROCESS);
+  });
+
+  it('não cai em cache velho quando a busca do SEI falha na aplicação de regra', async () => {
+    mocks.settings = { ...mocks.settings, defaultBoardId: '' };
+    mocks.rules = [
+      {
+        id: 'rule-sei-search',
+        name: 'Regra de novidade',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'seiUpdated' },
+        actions: [{ type: 'moveToTop' }],
+      },
+    ];
+
+    const client = fakeClient();
+    vi.mocked(client.get).mockRejectedValue(new Error('rate limit'));
+
+    const repo = repository(client);
+
+    await expect(repo.applySeiUpdateRules([PROCESS])).rejects.toThrow('rate limit');
+  });
+
   it('aplicar agora ignora cartões que já estão na lista de destino', async () => {
     mocks.settings = { ...mocks.settings, defaultBoardId: '' };
     mocks.rules = [

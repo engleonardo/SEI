@@ -445,8 +445,11 @@ const handlers = {
     // momento da atualização) e que ainda não passaram pelas regras.
     if (result.pending.length > 0) {
       try {
-        rulesApplied = (await repository.applySeiUpdateRules(result.pending)).applied;
-        await markSeiRulesHandled(result.pending);
+        const applied = await repository.applySeiUpdateRules(result.pending);
+        rulesApplied = applied.applied;
+        const failed = new Set(applied.failedProcesses);
+        const handled = result.pending.filter((number) => !failed.has(number));
+        if (handled.length > 0) await markSeiRulesHandled(handled);
       } catch {
         rulesApplied = 0;
       }
