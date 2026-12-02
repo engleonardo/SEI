@@ -71,37 +71,57 @@ async function persist(next: SyncSnapshot): Promise<void> {
   }
 }
 
+/** Serializa alterações do snapshot para não perder merges concorrentes. */
+let writeQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
+  const run = writeQueue.then(task, task);
+  writeQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /** Guarda o estado atual dos cartões para comparar na próxima atualização. */
-export async function mergeSyncSnapshot(cards: TrelloCard[]): Promise<void> {
-  const current = await getSyncSnapshot();
-  for (const card of cards) current[card.id] = snapshotOf(card);
-  await persist(current);
+export function mergeSyncSnapshot(cards: TrelloCard[]): Promise<void> {
+  return enqueueWrite(async () => {
+    const current = await getSyncSnapshot();
+    for (const card of cards) current[card.id] = snapshotOf(card);
+    await persist(current);
+  });
 }
 
 /** Substitui o snapshot inteiro, removendo cartões que saíram do escopo. */
-export async function replaceSyncSnapshot(cards: TrelloCard[]): Promise<void> {
-  const next: SyncSnapshot = {};
-  for (const card of cards) next[card.id] = snapshotOf(card);
-  await persist(next);
+export function replaceSyncSnapshot(cards: TrelloCard[]): Promise<void> {
+  return enqueueWrite(async () => {
+    const next: SyncSnapshot = {};
+    for (const card of cards) next[card.id] = snapshotOf(card);
+    await persist(next);
+  });
 }
 
-export async function forgetCards(cardIds: string[]): Promise<void> {
-  const current = await getSyncSnapshot();
-  let changed = false;
-  for (const id of cardIds) {
-    if (id in current) {
-      delete current[id];
-      changed = true;
+export function forgetCards(cardIds: string[]): Promise<void> {
+  return enqueueWrite(async () => {
+    const current = await getSyncSnapshot();
+    let changed = false;
+    for (const id of cardIds) {
+      if (id in current) {
+        delete current[id];
+        changed = true;
+      }
     }
-  }
-  if (changed) await persist(current);
+    if (changed) await persist(current);
+  });
 }
 
-export async function clearSyncSnapshot(): Promise<void> {
-  memory = {};
-  try {
-    await browser.storage.local.remove(SYNC_KEY);
-  } catch {
-    // ignora
-  }
+export function clearSyncSnapshot(): Promise<void> {
+  return enqueueWrite(async () => {
+    memory = {};
+    try {
+      await browser.storage.local.remove(SYNC_KEY);
+    } catch {
+      // ignora
+    }
+  });
 }

@@ -14,18 +14,31 @@ import { Icon } from '../../ui/icons';
 export interface ActivationCardProps {
   settings: Settings;
   lastTab: LastActionTab | null;
+  broadAccess?: boolean;
   onChanged: (settings: Settings) => void;
+  onAccessChanged?: () => void;
 }
 
 type Notice = { kind: 'success' | 'error' | 'info'; text: string } | null;
 
-export function ActivationCard({ settings, lastTab, onChanged }: ActivationCardProps) {
+export function ActivationCard({
+  settings,
+  lastTab,
+  broadAccess = true,
+  onChanged,
+  onAccessChanged,
+}: ActivationCardProps) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
 
   const origin = useMemo(() => normalizeOrigin(lastTab?.url ?? ''), [lastTab?.url]);
   const isSei = looksLikeSeiUrl(lastTab?.url ?? '');
-  const activated = lastTab?.url ? isOriginActivated(lastTab.url, settings) : false;
+  const explicitSite = Boolean(
+    lastTab?.url && settings.activatedOrigins.some((item) => lastTab.url?.startsWith(item)),
+  );
+  const activated = lastTab?.url
+    ? isOriginActivated(lastTab.url, settings) && (broadAccess || explicitSite)
+    : false;
 
   const refresh = async () => {
     const next = await callRpc('settings:get', undefined);
@@ -47,6 +60,7 @@ export function ActivationCard({ settings, lastTab, onChanged }: ActivationCardP
       await callRpc('activation:add-origin', { origin });
       if (lastTab?.id) await callRpc('activation:inject-tab', { tabId: lastTab.id });
       await refresh();
+      onAccessChanged?.();
       setNotice({
         kind: 'success',
         text: 'Site ativado. Se o painel não aparecer no SEI, recarregue a página.',
@@ -70,6 +84,7 @@ export function ActivationCard({ settings, lastTab, onChanged }: ActivationCardP
       await callRpc('activation:set-all-sites', { enabled: true });
       if (lastTab?.id) await callRpc('activation:inject-tab', { tabId: lastTab.id });
       await refresh();
+      onAccessChanged?.();
       setNotice({
         kind: 'success',
         text: 'SEI Flow ativado em todos os sites. Funciona em qualquer instalação do SEI.',

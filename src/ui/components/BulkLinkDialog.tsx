@@ -114,6 +114,7 @@ export function BulkLinkDialog({ onClose, onDone }: BulkLinkDialogProps) {
       const already = results.filter((result) => result.status === 'already').length;
 
       if (failures.length > 0) {
+        if (linked + already > 0) onDone?.();
         setErrors(failures.map((failure) => failure.message ?? `Falha no cartão ${failure.cardId}`));
         setSelected(new Set(failures.map((failure) => failure.cardId)));
         showToast(

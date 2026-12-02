@@ -23,8 +23,31 @@ export const EMPTY_FILTERS: ListFilters = {
   listIds: [],
 };
 
+const DUE_FILTERS: DueFilter[] = ['any', 'overdue', 'open', 'complete', 'none'];
+
+/** Valida o que veio do sessionStorage antes de usar na lista. */
+export function sanitizeListFilters(value: unknown): ListFilters {
+  if (!value || typeof value !== 'object') return { ...EMPTY_FILTERS };
+  const raw = value as Partial<ListFilters>;
+  const noCard = raw.noCard === true;
+  return {
+    search: typeof raw.search === 'string' ? raw.search : '',
+    noCard,
+    withCard: !noCard && raw.withCard === true,
+    due: DUE_FILTERS.includes(raw.due as DueFilter) ? (raw.due as DueFilter) : 'any',
+    labelIds: Array.isArray(raw.labelIds)
+      ? raw.labelIds.filter((id): id is string => typeof id === 'string' && Boolean(id))
+      : [],
+    boardId: typeof raw.boardId === 'string' ? raw.boardId : '',
+    listIds: Array.isArray(raw.listIds)
+      ? raw.listIds.filter((id): id is string => typeof id === 'string' && Boolean(id))
+      : [],
+  };
+}
+
 export function activeFilterCount(filters: ListFilters): number {
   return (
+    (filters.search.trim() ? 1 : 0) +
     (filters.noCard || filters.withCard ? 1 : 0) +
     (filters.due !== 'any' ? 1 : 0) +
     filters.labelIds.length +

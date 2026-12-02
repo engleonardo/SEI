@@ -194,6 +194,10 @@ export class TrelloClient {
     }
 
     let lastError: TrelloError | null = null;
+    // POST não é idempotente: repetir após timeout/5xx pode duplicar
+    // comentários, checklists e cartões. Só repete quando o servidor recusou
+    // explicitamente por rate limit.
+    const canRetry = method !== 'POST';
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
       const url = new URL(`${API_BASE}${path}`);
@@ -253,7 +257,10 @@ export class TrelloClient {
         const error = errorFromResponse(response.status, text, response);
         lastError = error;
 
-        if ((error.code === 'rate_limit' || error.code === 'server') && attempt < MAX_ATTEMPTS) {
+        if (
+          (error.code === 'rate_limit' || (error.code === 'server' && canRetry)) &&
+          attempt < MAX_ATTEMPTS
+        ) {
           const delay = error.retryAfterMs ?? Math.min(8_000, 2 ** (attempt - 1) * 1_000);
           await sleep(delay);
           continue;
@@ -272,7 +279,7 @@ export class TrelloClient {
           );
         }
 
-        if (attempt < MAX_ATTEMPTS) {
+        if (canRetry && attempt < MAX_ATTEMPTS) {
           await sleep(Math.min(8_000, 2 ** (attempt - 1) * 1_000));
           continue;
         }

@@ -184,6 +184,7 @@ export function DashboardFilters({
               onChange({ link: event.target.value as DashboardFilters['link'] })
             }
           >
+            <option value="all">Todos</option>
             <option value="linked">Somente vinculados</option>
             <option value="unlinked">Somente sem vínculo</option>
           </select>

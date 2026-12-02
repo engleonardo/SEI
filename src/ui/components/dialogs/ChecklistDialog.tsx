@@ -71,7 +71,7 @@ export function ChecklistDialog({
   const refreshCard = async () => {
     try {
       const updated = await callRpc('trello:card', { cardId: card.id });
-      onChanged(updated);
+      if (updated) onChanged(updated);
     } catch {
       // o painel continua funcional mesmo se o cartão não puder ser atualizado
     }
@@ -113,6 +113,7 @@ export function ChecklistDialog({
         ),
       );
       setDrafts((previous) => ({ ...previous, [checklistId]: '' }));
+      await refreshCard();
     } catch (cause) {
       showToast(errorMessage(cause), 'error');
     } finally {
@@ -144,6 +145,7 @@ export function ChecklistDialog({
         checkItemId: itemId,
         state: next,
       });
+      await refreshCard();
     } catch (cause) {
       setChecklists((previous) =>
         previous.map((checklist) =>
@@ -194,6 +196,7 @@ export function ChecklistDialog({
         checkItemId: current.id,
         pos: newPos,
       });
+      await refreshCard();
     } catch (cause) {
       showToast(errorMessage(cause), 'error');
       setChecklists(await callRpc('trello:checklists', { cardId: card.id, fresh: true }));
@@ -244,6 +247,7 @@ export function ChecklistDialog({
         ),
       );
       setEditingItem(null);
+      await refreshCard();
     } catch (cause) {
       showToast(errorMessage(cause), 'error');
     } finally {
@@ -261,6 +265,7 @@ export function ChecklistDialog({
     );
     try {
       await callRpc('trello:delete-check-item', { checklistId, checkItemId: itemId });
+      await refreshCard();
     } catch (cause) {
       showToast(errorMessage(cause), 'error');
       setChecklists(await callRpc('trello:checklists', { cardId: card.id, fresh: true }));

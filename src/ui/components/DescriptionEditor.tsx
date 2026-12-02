@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from '../icons';
 import { classNames } from '../utils';
-import { editorHtmlToMarkdown, markdownToEditorHtml } from '../editor/richText';
+import { editorHtmlToMarkdown, markdownToEditorHtml, plainTextToEditorHtml } from '../editor/richText';
 
 export interface DescriptionEditorProps {
   value: string;
@@ -210,7 +210,7 @@ export function DescriptionEditor({
       </div>
 
       {linkOpen && (
-        <div className="sf-editor__link">
+        <div className="sf-editor__link" data-escape-local>
           <input
             className="sf-editor__link-input"
             value={linkUrl}
@@ -257,9 +257,10 @@ export function DescriptionEditor({
         }}
         onBlur={emit}
         onPaste={(event) => {
-          event.preventDefault();
           const text = event.clipboardData.getData('text/plain');
-          document.execCommand('insertText', false, text);
+          if (!text) return;
+          event.preventDefault();
+          document.execCommand('insertHTML', false, plainTextToEditorHtml(text));
           emit();
         }}
         onClick={(event) => {

@@ -86,8 +86,10 @@ export function ShareDialog({ card, onClose }: { card: TrelloCard; onClose: () =
     };
   }, []);
 
+  const listRequest = useRef(0);
   const loadLists = useCallback(
     async (boardId: string) => {
+      const request = ++listRequest.current;
       if (!boardId) {
         setLists([]);
         setTargetListId('');
@@ -96,6 +98,7 @@ export function ShareDialog({ card, onClose }: { card: TrelloCard; onClose: () =
       setLoading(true);
       try {
         const value = await callRpc('trello:lists', { boardId, fresh: true });
+        if (request !== listRequest.current) return;
         const next = Array.isArray(value) ? value : [];
         setLists(next);
         setTargetListId((current) => {
@@ -107,11 +110,12 @@ export function ShareDialog({ card, onClose }: { card: TrelloCard; onClose: () =
           return '';
         });
       } catch (cause) {
+        if (request !== listRequest.current) return;
         showToast(errorMessage(cause), 'error');
         setLists([]);
         setTargetListId('');
       } finally {
-        setLoading(false);
+        if (request === listRequest.current) setLoading(false);
       }
     },
     [card.idBoard, card.idList],

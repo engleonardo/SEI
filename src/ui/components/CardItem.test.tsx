@@ -1,8 +1,9 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { TrelloCard } from '../../core/domain/types';
 import { callRpc } from '../../core/messaging/client';
+import { getDialogContainer } from '../shadow';
 import { CardItem } from './CardItem';
 
 vi.mock('../../core/messaging/client', () => ({
@@ -113,18 +114,37 @@ describe('CardItem', () => {
     expect(container.querySelector('.sf-card--highlight')).toBeInTheDocument();
   });
 
-  it('grava a data e hora ao concluir o cartão', async () => {
+  it('mantém o cartão na lista quando ainda há outro processo vinculado', async () => {
     const user = userEvent.setup();
-    const before = Date.now();
-    vi.mocked(callRpc).mockResolvedValue({
-      ...card,
-      dueComplete: true,
-      due: new Date().toISOString(),
-    } as never);
+    const updated = { ...card, links: ['11111.111111/2024-11'] };
+    vi.mocked(callRpc).mockResolvedValue(updated as never);
+    const onChanged = vi.fn();
+    const onRemoved = vi.fn();
 
     render(
       <CardItem
-        card={card}
+        card={{ ...card, links: ['11111.111111/2024-11', '22222.222222/2025-12'] }}
+        processNumber="22222.222222/2025-12"
+        onChanged={onChanged}
+        onRemoved={onRemoved}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Desvincular deste processo' }));
+    await user.click(within(getDialogContainer()).getByRole('button', { name: 'Desvincular' }));
+
+    expect(onChanged).toHaveBeenCalledWith(updated);
+    expect(onRemoved).not.toHaveBeenCalled();
+  });
+
+  it('conclui o cartão sem apagar o prazo', async () => {
+    const user = userEvent.setup();
+    const due = '2026-12-20T12:00:00.000Z';
+    vi.mocked(callRpc).mockResolvedValue({ ...card, due, dueComplete: true } as never);
+
+    render(
+      <CardItem
+        card={{ ...card, due }}
         processNumber="11111.111111/2024-11"
         onChanged={vi.fn()}
         onRemoved={vi.fn()}
@@ -137,8 +157,7 @@ describe('CardItem', () => {
       .mocked(callRpc)
       .mock.calls.find(([type]) => type === 'trello:update-card');
     const patch = (call?.[1] as { patch: { dueComplete?: boolean; due?: string } }).patch;
-    expect(patch.dueComplete).toBe(true);
-    expect(patch.due).toBeTruthy();
-    expect(new Date(patch.due ?? 0).getTime()).toBeGreaterThanOrEqual(before);
+    expect(patch).toEqual({ dueComplete: true });
+    expect(patch.due).toBeUndefined();
   });
 });

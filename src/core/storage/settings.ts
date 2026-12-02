@@ -42,10 +42,12 @@ function sanitize(value: Partial<Settings> | null | undefined): Settings {
   };
 }
 
+const LEGACY_KEYS = ['appKey', 'appToken', 'defaultBoard', 'defaultList'] as const;
+
 async function migrateLegacySettings(): Promise<Partial<Settings> | null> {
   try {
-    const legacy = await browser.storage.sync.get(['appKey', 'appToken', 'defaultBoard', 'defaultList']);
-    if (!legacy?.appKey && !legacy?.appToken) return null;
+    const legacy = await browser.storage.sync.get([...LEGACY_KEYS]);
+    if (!LEGACY_KEYS.some((key) => legacy?.[key] !== undefined)) return null;
     return {
       appKey: typeof legacy.appKey === 'string' ? legacy.appKey : '',
       appToken: typeof legacy.appToken === 'string' ? legacy.appToken : '',
@@ -65,18 +67,42 @@ export async function getSettings(): Promise<Settings> {
   const legacy = await migrateLegacySettings();
   const settings = sanitize(legacy);
   await browser.storage.local.set({ [SETTINGS_KEY]: settings });
+  if (legacy) {
+    // Credenciais antigas não podem continuar no storage.sync (seriam
+    // replicadas entre dispositivos).
+    try {
+      await browser.storage.sync.remove([...LEGACY_KEYS]);
+    } catch {
+      // migração local já concluída
+    }
+  }
   return settings;
 }
 
-export async function saveSettings(patch: Partial<Settings>): Promise<Settings> {
-  const current = await getSettings();
-  const next = sanitize({ ...current, ...patch });
-  await browser.storage.local.set({ [SETTINGS_KEY]: next });
-  return next;
+let writeQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
+  const run = writeQueue.then(task, task);
+  writeQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
 }
 
-export async function clearSettings(): Promise<void> {
-  await browser.storage.local.remove(SETTINGS_KEY);
+export function saveSettings(patch: Partial<Settings>): Promise<Settings> {
+  return enqueueWrite(async () => {
+    const current = await getSettings();
+    const next = sanitize({ ...current, ...patch });
+    await browser.storage.local.set({ [SETTINGS_KEY]: next });
+    return next;
+  });
+}
+
+export function clearSettings(): Promise<void> {
+  return enqueueWrite(async () => {
+    await browser.storage.local.remove(SETTINGS_KEY);
+  });
 }
 
 export function normalizeOrigin(value: string | null | undefined): string | null {

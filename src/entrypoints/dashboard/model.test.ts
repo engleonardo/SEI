@@ -98,6 +98,14 @@ describe('modelo do dashboard', () => {
     );
   });
 
+  it('filtra concluídos pelo estado do cartão', () => {
+    const done = card({ due: new Date(now - 86_400_000).toISOString(), dueComplete: true });
+    expect(matchesFilters(done, filters({ due: 'complete' }), catalog, 0)).toBe(true);
+    expect(matchesFilters(card({ dueComplete: false }), filters({ due: 'complete' }), catalog, 0)).toBe(
+      false,
+    );
+  });
+
   it('agrupa por tipo de processo e etiqueta', () => {
     const other = card({ id: 'card-2', links: [OTHER], labels: [], name: 'Publicar edital' });
     const byType = groupCards([card(), other], 'type', 'name', catalog);
@@ -213,6 +221,7 @@ describe('modelo do dashboard', () => {
     expect(activeFilterCount(filters())).toBe(0);
     expect(activeFilterCount(filters({ link: 'unlinked' }))).toBe(1);
     expect(activeFilterCount(filters({ link: 'linked' }))).toBe(1);
+    expect(activeFilterCount(filters({ boardId: 'board-1' }))).toBe(0);
     expect(
       activeFilterCount(
         filters({ labelIds: ['label-1'], due: 'overdue', activity: '7d', processType: 'X' }),

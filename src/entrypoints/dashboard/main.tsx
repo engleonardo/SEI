@@ -7,6 +7,7 @@ import { openOptions } from '../../core/messaging/actions';
 import type { LastActionTab } from '../../core/storage/last-tab';
 import type { ProcessCatalog, ProcessRecord } from '../../core/storage/processes';
 import { isOriginActivated, watchSettings } from '../../core/storage/settings';
+import { hasBroadSiteAccess } from '../../core/activation/permission';
 import { watchSyncChanges } from '../../core/storage/sync-tick';
 import { looksLikeSeiUrl } from '../../core/sei/detect';
 import { BrandMark } from '../../ui/BrandMark';
@@ -105,6 +106,7 @@ function Dashboard() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showFilters, setShowFilters] = useState(false);
+  const [broadAccess, setBroadAccess] = useState(false);
   const [trelloBoards, setTrelloBoards] = useState<TrelloBoard[]>([]);
   const [boardLists, setBoardLists] = useState<TrelloList[]>([]);
   const [showCreate, setShowCreate] = useState(false);
@@ -157,12 +159,13 @@ function Dashboard() {
           auth?.account ? { fullName: auth.account.fullName, username: auth.account.username } : null,
         );
 
-        const [processRecords, nextLastTab, nextBoards] = await Promise.all([
+        const [processRecords, nextLastTab, nextBoards, broad] = await Promise.all([
           callRpc('processes:list', undefined),
           callRpc('activation:last-tab', undefined),
           hasCredentials
             ? callRpc('trello:boards', { fresh: false }).catch(() => [] as TrelloBoard[])
             : Promise.resolve([] as TrelloBoard[]),
+          hasBroadSiteAccess(),
         ]);
         if (seq !== loadSeq.current) return;
         const nextCatalog: ProcessCatalog = {};
@@ -171,6 +174,7 @@ function Dashboard() {
         }
         setCatalog(nextCatalog);
         setTrelloBoards(Array.isArray(nextBoards) ? nextBoards : []);
+        setBroadAccess(broad);
         setLastTab(nextLastTab);
 
         if (hasCredentials) {
@@ -525,12 +529,11 @@ function Dashboard() {
     [cards, catalog, filters, lastVisit],
   );
 
-  const summary = useMemo(() => summarize(visibleCards, catalog), [visibleCards, catalog]);
-
   const scopeCards = useMemo(
     () => (filters.boardId ? cards.filter((card) => card.idBoard === filters.boardId) : cards),
     [cards, filters.boardId],
   );
+  const summary = useMemo(() => summarize(scopeCards, catalog), [scopeCards, catalog]);
   const scopeTotal = scopeCards.length;
   const scopeName = filters.boardId
     ? (boards.find((board) => board.id === filters.boardId)?.name ?? 'Quadro selecionado')
@@ -875,12 +878,23 @@ function Dashboard() {
     );
   }, [catalog]);
   const seiUrl = seiTab?.url ?? catalogSeiUrl;
+  const refreshSiteAccess = useCallback(async () => {
+    setBroadAccess(await hasBroadSiteAccess());
+  }, []);
+
   const trelloBoardId = filters.boardId || settings?.defaultBoardId || '';
   const trelloUrl = trelloBoardId ? `https://trello.com/b/${trelloBoardId}` : 'https://trello.com/';
-  const hasActivatedSite = Boolean(
-    settings && (settings.allSites || settings.autoSeiHosts || settings.activatedOrigins.length > 0),
+  const explicitSite = Boolean(
+    seiTab?.url && settings?.activatedOrigins.some((origin) => seiTab.url?.startsWith(origin)),
   );
-  const seiOriginActive = Boolean(seiTab?.url && settings && isOriginActivated(seiTab.url, settings));
+  const hasActivatedSite = Boolean(
+    settings &&
+      (settings.activatedOrigins.length > 0 ||
+        ((settings.allSites || settings.autoSeiHosts) && broadAccess)),
+  );
+  const seiOriginActive = Boolean(
+    seiTab?.url && settings && isOriginActivated(seiTab.url, settings) && (broadAccess || explicitSite),
+  );
 
   const activeChips: Array<{ key: string; label: string; clear: Partial<Filters> }> = [];
   if (filters.search.trim()) {
@@ -1177,7 +1191,13 @@ function Dashboard() {
       )}
 
       {connected && settings && !seiOriginActive && seiTab && (
-        <ActivationCard settings={settings} lastTab={seiTab} onChanged={setSettings} />
+        <ActivationCard
+          settings={settings}
+          lastTab={seiTab}
+          broadAccess={broadAccess}
+          onChanged={setSettings}
+          onAccessChanged={() => void refreshSiteAccess()}
+        />
       )}
 
       {connected && (

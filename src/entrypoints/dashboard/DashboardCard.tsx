@@ -136,11 +136,8 @@ export function DashboardCard({
 
   const toggleComplete = async () => {
     const next = !card.dueComplete;
-    // Ao concluir, grava o momento do clique no prazo do cartão.
-    const patch = next
-      ? { dueComplete: true, due: new Date().toISOString() }
-      : { dueComplete: false, due: null };
-    if (await update(patch)) {
+    // Preserva o prazo original: concluir não deve apagar a data do cartão.
+    if (await update({ dueComplete: next })) {
       if (next) void markProcessesRead(card.links);
       showToast(next ? 'Cartão concluído.' : 'Cartão reaberto.', 'success');
     }
@@ -659,7 +656,9 @@ export function DashboardCard({
       {dialog === 'checklist' && (
         <ChecklistDialog card={card} onClose={() => setDialog(null)} onChanged={onChanged} />
       )}
-      {dialog === 'attachments' && <AttachmentsDialog card={card} onClose={() => setDialog(null)} />}
+      {dialog === 'attachments' && (
+        <AttachmentsDialog card={card} onClose={() => setDialog(null)} onChanged={onChanged} />
+      )}
       {dialog === 'comments' && (
         <CommentsDialog card={card} onClose={() => setDialog(null)} onChanged={onChanged} />
       )}

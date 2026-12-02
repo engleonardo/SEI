@@ -138,7 +138,10 @@ export async function importBackup(value: unknown, options: ImportOptions = {}):
     activatedOrigins: origins,
     allSites,
     autoSeiHosts,
-    theme: incoming.theme === 'dark' || incoming.theme === 'auto' ? incoming.theme : 'light',
+    theme:
+      incoming.theme === 'dark' || incoming.theme === 'auto' || incoming.theme === 'light'
+        ? incoming.theme
+        : current.theme,
     compact: asBoolean(incoming.compact, current.compact),
     notificationsEnabled: asBoolean(incoming.notificationsEnabled, current.notificationsEnabled),
     autoRefreshMinutes:
@@ -146,6 +149,12 @@ export async function importBackup(value: unknown, options: ImportOptions = {}):
         ? incoming.autoRefreshMinutes
         : current.autoRefreshMinutes,
   };
+
+  // Um backup completo com regras é configuração real: sair do modo sem Trello
+  // antes de aplicar, senão a saída do modo limparia o que acabou de ser importado.
+  if (current.skipTrello && Array.isArray(data.rules)) {
+    patch.skipTrello = false;
+  }
 
   if (typeof incoming.appKey === 'string' && incoming.appKey.trim()) {
     patch.appKey = incoming.appKey.trim();

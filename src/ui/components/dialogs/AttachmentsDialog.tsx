@@ -54,9 +54,11 @@ function readChunk(blob: Blob): Promise<string> {
 export function AttachmentsDialog({
   card,
   onClose,
+  onChanged,
 }: {
   card: TrelloCard;
   onClose: () => void;
+  onChanged?: (card: TrelloCard) => void;
 }) {
   const [attachments, setAttachments] = useState<TrelloAttachment[]>([]);
   const [loading, setLoading] = useState(true);
@@ -68,6 +70,15 @@ export function AttachmentsDialog({
   const [confirmDelete, setConfirmDelete] = useState<TrelloAttachment | null>(null);
   const [deleting, setDeleting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const refreshCard = async () => {
+    try {
+      const updated = await callRpc('trello:card', { cardId: card.id });
+      if (updated) onChanged?.(updated);
+    } catch {
+      // o diálogo continua funcional mesmo sem atualizar o cartão pai
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -100,6 +111,7 @@ export function AttachmentsDialog({
       setAttachments((previous) => [attachment, ...previous]);
       setUrl('');
       showToast('Link anexado.', 'success');
+      await refreshCard();
     } catch (cause) {
       showToast(errorMessage(cause), 'error');
     } finally {
@@ -142,6 +154,7 @@ export function AttachmentsDialog({
         setAttachments((previous) => [data.attachment as TrelloAttachment, ...previous]);
         setProgress(100);
         showToast('Arquivo anexado.', 'success');
+        void refreshCard();
         cleanup();
         return;
       }
@@ -190,6 +203,7 @@ export function AttachmentsDialog({
       setAttachments((previous) => previous.filter((item) => item.id !== confirmDelete.id));
       setConfirmDelete(null);
       showToast('Anexo excluído.', 'success');
+      await refreshCard();
     } catch (cause) {
       showToast(errorMessage(cause), 'error');
     } finally {

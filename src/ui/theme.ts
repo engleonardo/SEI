@@ -39,8 +39,16 @@ export function unregisterThemeHost(host: HTMLElement): void {
 
 export function setThemePreference(next: ThemePreference): void {
   preference = next;
-  hosts.forEach(applyToHost);
+  pruneAndApplyHosts();
   applyToDocument();
+}
+
+/** Aplica o tema e descarta hosts que já saíram do documento. */
+function pruneAndApplyHosts(): void {
+  for (const host of hosts) {
+    if (!host.isConnected) hosts.delete(host);
+    else applyToHost(host);
+  }
 }
 
 export function getThemePreference(): ThemePreference {
@@ -51,7 +59,7 @@ const query = media();
 if (query) {
   const onChange = () => {
     if (preference === 'auto') {
-      hosts.forEach(applyToHost);
+      pruneAndApplyHosts();
       applyToDocument();
     }
   };

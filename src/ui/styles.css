@@ -862,6 +862,11 @@
   overflow-wrap: anywhere;
 }
 
+.sf-editor:focus-within {
+  border-color: var(--sf-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--sf-accent) 28%, transparent);
+}
+
 .sf-editor__content:empty::before {
   content: attr(data-placeholder);
   color: var(--sf-muted);

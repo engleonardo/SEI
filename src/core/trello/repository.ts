@@ -86,6 +86,8 @@ function asCardList(value: unknown): TrelloCardApi[] {
 
 export class TrelloRepository {
   readonly client: TrelloClient;
+  private freshQueue: Promise<unknown> = Promise.resolve();
+  private freshDepth = 0;
 
   constructor(credentials?: () => Promise<TrelloCredentials>, client?: TrelloClient) {
     this.client =
@@ -103,6 +105,31 @@ export class TrelloRepository {
     return getSettings();
   }
 
+  /**
+   * Leituras "fresh" reconciliam o snapshot. Se duas rodarem em paralelo, a
+   * segunda pode ler o snapshot já atualizado pela primeira e interpretar como
+   * mudança remota algo que a própria extensão fez (reaplicando regras). Por
+   * isso a leitura + reconciliação é serializada; chamadas aninhadas (um quadro
+   * dentro de "todos os cartões") seguem direto para não travar.
+   */
+  private runFresh<T>(task: () => Promise<T>): Promise<T> {
+    if (this.freshDepth > 0) return task();
+    const execute = async () => {
+      this.freshDepth += 1;
+      try {
+        return await task();
+      } finally {
+        this.freshDepth -= 1;
+      }
+    };
+    const run = this.freshQueue.then(execute, execute);
+    this.freshQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   async getBoards(fresh = false): Promise<TrelloBoard[]> {
     const load = async () => {
       const response = await this.client.get<TrelloBoard[]>('/members/me/boards', {
@@ -110,7 +137,7 @@ export class TrelloRepository {
         fields: BOARD_FIELDS,
         limit: MAX_CARDS,
       });
-      return (response ?? [])
+      return (Array.isArray(response) ? response : [])
         .filter((board) => Boolean(board?.id && board?.name))
         .filter((board) => !isConfigBoardName(board.name))
         .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
@@ -161,7 +188,7 @@ export class TrelloRepository {
     return list;
   }
 
-  async getLists(boardId: string, fresh = false): Promise<TrelloList[]> {
+  async getLists(boardId: string, fresh = false, strict = false): Promise<TrelloList[]> {
     const load = async () => {
       const response = await this.client.get<TrelloList[]>(`/boards/${boardId}/lists`, {
         filter: 'open',
@@ -177,6 +204,7 @@ export class TrelloRepository {
         await cacheSet(`lists:${boardId}`, lists);
         return lists;
       } catch (error) {
+        if (strict) throw error;
         const cached = await cacheGet<TrelloList[]>(`lists:${boardId}`, Number.POSITIVE_INFINITY);
         if (cached) return cached;
         throw error;
@@ -200,11 +228,16 @@ export class TrelloRepository {
     };
   }
 
-  async getBoardCards(boardId: string, fresh = false): Promise<TrelloCard[]> {
+  async getBoardCards(
+    boardId: string,
+    fresh = false,
+    strict = false,
+    applyRules = true,
+  ): Promise<TrelloCard[]> {
     const load = async () => {
       const [board, lists, raw] = await Promise.all([
         this.getBoards().then((boards) => boards.find((item) => item.id === boardId) ?? null),
-        this.getLists(boardId, fresh),
+        this.getLists(boardId, fresh, strict),
         this.client.get<TrelloCardApi[]>(`/boards/${boardId}/cards`, {
           filter: 'open',
           fields: CARD_FIELDS,
@@ -214,18 +247,24 @@ export class TrelloRepository {
     };
 
     if (fresh) {
-      try {
-        const cards = await load();
-        // O painel abre o quadro por este caminho (filtro "Sem vínculo").
-        // Reconciliar aqui faz as regras reagirem a mudanças feitas no Trello.
-        const synced = await this.reconcile(cards, false);
-        await cacheSet(`boardcards:${boardId}`, synced);
-        return synced;
-      } catch (error) {
-        const cached = await cacheGet<TrelloCard[]>(`boardcards:${boardId}`, Number.POSITIVE_INFINITY);
-        if (cached) return cached;
-        throw error;
-      }
+      return this.runFresh(async () => {
+        try {
+          const cards = await load();
+          // O painel abre o quadro por este caminho (filtro "Sem vínculo").
+          // Reconciliar aqui faz as regras reagirem a mudanças feitas no Trello.
+          const synced = applyRules ? await this.reconcile(cards, false) : cards;
+          await cacheSet(`boardcards:${boardId}`, synced);
+          return synced;
+        } catch (error) {
+          if (strict) throw error;
+          const cached = await cacheGet<TrelloCard[]>(
+            `boardcards:${boardId}`,
+            Number.POSITIVE_INFINITY,
+          );
+          if (cached) return cached;
+          throw error;
+        }
+      });
     }
 
     return cacheGetOrSet(`boardcards:${boardId}`, CACHE_TTL.boardCards, load);
@@ -379,17 +418,22 @@ export class TrelloRepository {
     };
 
     if (fresh) {
-      try {
-        const cards = await load();
-        await this.refreshBoardLabels(cards);
-        const synced = await this.reconcile(cards, false);
-        await cacheSet(`process:${process}`, synced);
-        return synced;
-      } catch (error) {
-        const cached = await cacheGet<TrelloCard[]>(`process:${process}`, Number.POSITIVE_INFINITY);
-        if (cached) return cached;
-        throw error;
-      }
+      return this.runFresh(async () => {
+        try {
+          const cards = await load();
+          await this.refreshBoardLabels(cards);
+          const synced = await this.reconcile(cards, false);
+          await cacheSet(`process:${process}`, synced);
+          return synced;
+        } catch (error) {
+          const cached = await cacheGet<TrelloCard[]>(
+            `process:${process}`,
+            Number.POSITIVE_INFINITY,
+          );
+          if (cached) return cached;
+          throw error;
+        }
+      });
     }
 
     return cacheGetOrSet(`process:${process}`, CACHE_TTL.processCards, load);
@@ -416,16 +460,20 @@ export class TrelloRepository {
     return mergeById(direct ?? [], fromBoards);
   }
 
-  async getAllLinkedCards(fresh = false): Promise<TrelloCard[]> {
+  async getAllLinkedCards(fresh = false, strict = false): Promise<TrelloCard[]> {
     const load = async () => {
       const settings = await this.settings();
-      const searched = await this.safeSearch('description:SEI is:open');
+      const searchQuery = 'description:SEI is:open';
+      const searched = strict
+        ? await this.searchCardsRaw(searchQuery)
+        : await this.safeSearch(searchQuery);
 
       let fromDefaultBoard: TrelloCard[] = [];
       if (settings.defaultBoardId) {
         try {
-          fromDefaultBoard = await this.getBoardCards(settings.defaultBoardId, fresh);
-        } catch {
+          fromDefaultBoard = await this.getBoardCards(settings.defaultBoardId, fresh, strict);
+        } catch (error) {
+          if (strict) throw error;
           fromDefaultBoard = [];
         }
       }
@@ -435,19 +483,22 @@ export class TrelloRepository {
     };
 
     if (fresh) {
-      try {
-        const cards = await load();
-        await this.refreshBoardLabels(cards);
-        const synced = await this.reconcile(cards, false);
-        await cacheSet('all-linked', synced);
-        // Regras que aceitam cartões sem vínculo precisam ver o quadro inteiro.
-        await this.syncUnlinkedRuleBoards();
-        return synced;
-      } catch (error) {
-        const cached = await cacheGet<TrelloCard[]>('all-linked', Number.POSITIVE_INFINITY);
-        if (cached) return cached;
-        throw error;
-      }
+      return this.runFresh(async () => {
+        try {
+          const cards = await load();
+          await this.refreshBoardLabels(cards);
+          const synced = await this.reconcile(cards, false);
+          await cacheSet('all-linked', synced);
+          // Regras que aceitam cartões sem vínculo precisam ver o quadro inteiro.
+          await this.syncUnlinkedRuleBoards();
+          return synced;
+        } catch (error) {
+          if (strict) throw error;
+          const cached = await cacheGet<TrelloCard[]>('all-linked', Number.POSITIVE_INFINITY);
+          if (cached) return cached;
+          throw error;
+        }
+      });
     }
 
     return cacheGetOrSet('all-linked', CACHE_TTL.allLinkedCards, load);
@@ -582,21 +633,30 @@ export class TrelloRepository {
     );
     const result: TrelloCard[] = [];
 
-    for (const card of cards) {
-      const previous = snapshot[card.id];
-      if (!previous) {
-        // Cartão novo para o histórico (criado ou vinculado fora da extensão):
-        // se o quadro já era acompanhado, conta como entrada na lista atual.
-        if (syncedBoards.has(card.idBoard)) {
-          result.push(
-            await this.applyRuleEvents(card, [{ kind: 'moved', fromListId: null, toListId: card.idList }]),
-          );
-        } else {
-          result.push(card);
+    try {
+      for (const card of cards) {
+        const previous = snapshot[card.id];
+        if (!previous) {
+          // Cartão novo para o histórico (criado ou vinculado fora da extensão):
+          // se o quadro já era acompanhado, conta como entrada na lista atual.
+          if (syncedBoards.has(card.idBoard)) {
+            result.push(
+              await this.applyRuleEvents(card, [
+                { kind: 'moved', fromListId: null, toListId: card.idList },
+              ]),
+            );
+          } else {
+            result.push(card);
+          }
+          continue;
         }
-        continue;
+        result.push(await this.applyRemoteEvents(card, previous));
       }
-      result.push(await this.applyRemoteEvents(card, previous));
+    } catch (error) {
+      // Preserva o que já foi reconciliado para não reaplicar regras nos
+      // cartões processados antes da falha.
+      if (result.length > 0) await mergeSyncSnapshot(result);
+      throw error;
     }
 
     if (replace) await replaceSyncSnapshot(result);
@@ -766,13 +826,27 @@ export class TrelloRepository {
   }> {
     const fromListId = card.idList;
     const moveCandidate = rule.actions.find((action) => action.type === 'moveToList' && action.listId);
-    let targetListId = moveCandidate?.listId;
+    const targetListId = moveCandidate?.listId;
     let boardLists: Array<{ id: string; name: string }> | null = null;
     if (targetListId) {
       // Nunca move para uma lista de outro quadro: a regra é presa ao quadro dela.
-      boardLists = await this.getLists(rule.boardId).catch(() => null);
-      if (!Array.isArray(boardLists) || !boardLists.some((list) => list.id === targetListId)) {
-        targetListId = undefined;
+      // Se a consulta falhar, não pode seguir sem a lista: o cartão ficaria no
+      // lugar e o processo seria marcado como tratado. Falha para tentar de novo.
+      try {
+        boardLists = await this.getLists(rule.boardId);
+      } catch (cause) {
+        throw new TrelloError(
+          'unknown',
+          cause instanceof Error
+            ? `Não foi possível conferir a lista de destino: ${cause.message}`
+            : 'Não foi possível conferir a lista de destino.',
+        );
+      }
+      if (!boardLists.some((list) => list.id === targetListId)) {
+        throw new TrelloError(
+          'validation',
+          'A lista de destino desta regra não existe mais neste quadro. Escolha outra lista.',
+        );
       }
     }
     const moveToTop = rule.actions.some((action) => action.type === 'moveToTop');
@@ -882,11 +956,36 @@ export class TrelloRepository {
     }
 
     if (checklistActions.length > 0) {
-      const templates = await listChecklistTemplates().catch(() => []);
-      const existing: TrelloChecklist[] = await this.getChecklists(card.id, true).catch(() => []);
+      let templates;
+      try {
+        templates = await listChecklistTemplates();
+      } catch (cause) {
+        throw new TrelloError(
+          'unknown',
+          cause instanceof Error
+            ? `Não foi possível ler os modelos de checklist: ${cause.message}`
+            : 'Não foi possível ler os modelos de checklist.',
+        );
+      }
+      let existing: TrelloChecklist[];
+      try {
+        existing = await this.getChecklists(card.id, true);
+      } catch (cause) {
+        throw new TrelloError(
+          'unknown',
+          cause instanceof Error
+            ? `Não foi possível ler as checklists do cartão: ${cause.message}`
+            : 'Não foi possível ler as checklists do cartão.',
+        );
+      }
       for (const action of checklistActions) {
         const template = templates.find((item) => item.id === action.templateId);
-        if (!template) continue;
+        if (!template) {
+          throw new TrelloError(
+            'validation',
+            'O modelo de checklist desta regra não existe mais. Escolha outro modelo.',
+          );
+        }
         const nameKey = template.name.trim().toLocaleLowerCase('pt-BR');
         if (existing.some((item) => item.name.trim().toLocaleLowerCase('pt-BR') === nameKey)) {
           continue;
@@ -921,7 +1020,10 @@ export class TrelloRepository {
     };
   }
 
-  async applyRuleNow(ruleId: string, dryRun = false): Promise<{ applied: number; total: number }> {
+  async applyRuleNow(
+    ruleId: string,
+    dryRun = false,
+  ): Promise<{ applied: number; total: number; failed?: number }> {
     const rules = await getRules();
     const rule = rules.find((item) => item.id === ruleId);
     if (!rule) {
@@ -932,9 +1034,9 @@ export class TrelloRepository {
     }
 
     const allowsUnlinked = rule.requiresSeiLink === false;
-    const cards = allowsUnlinked
-      ? await this.getBoardCards(rule.boardId, true)
-      : await this.getAllLinkedCards();
+    // Leitura fresca direto do quadro da regra, sem reconcile: o preview não
+    // pode executar regras automáticas nem usar cache/busca antiga.
+    const cards = await this.getBoardCards(rule.boardId, true, true, false);
     const catalog = await getProcessCatalog();
     // Só entram cartões do quadro da regra e que ainda mudariam algo.
     const scoped = cards.filter(
@@ -951,6 +1053,7 @@ export class TrelloRepository {
     }
 
     let applied = 0;
+    let failed = 0;
     const touched: TrelloCard[] = [];
     const moves: RuleRunMove[] = [];
     const labels: RuleRunLabel[] = [];
@@ -980,6 +1083,7 @@ export class TrelloRepository {
         this.collectRuleRunDiff(card, result.card, moves, labels, dates, completes);
       } catch {
         // Uma falha isolada não interrompe a aplicação nas demais cartões.
+        failed += 1;
       }
     }
 
@@ -1008,7 +1112,7 @@ export class TrelloRepository {
       });
     }
 
-    return { applied, total: scoped.length };
+    return { applied, total: scoped.length, failed };
   }
 
   /**
@@ -1016,19 +1120,56 @@ export class TrelloRepository {
    * detecta novidade. Vale para todos os cartões vinculados ao processo,
    * desde que estejam no quadro da regra.
    */
-  async applySeiUpdateRules(processNumbers: string[]): Promise<{ applied: number }> {
+  async applySeiUpdateRules(
+    processNumbers: string[],
+  ): Promise<{ applied: number; failedProcesses: string[] }> {
     const processes = new Set(
       processNumbers
         .map((number) => normalizeProcessNumber(number))
         .filter((number): number is string => Boolean(number)),
     );
-    if (processes.size === 0) return { applied: 0 };
+    if (processes.size === 0) return { applied: 0, failedProcesses: [] };
 
-    const cards = await this.getAllLinkedCards(true);
+    // `strict`: se a busca/consulta falhar, não usa cache velho. O processo
+    // continua pendente e a regra é tentada de novo na próxima leitura.
+    const allLinked = await this.getAllLinkedCards(true, true);
+    // A busca do Trello pode não indexar um cartão recém-atualizado. Lê também
+    // os quadros das regras de novidade para não perder a regra por isso.
+    const rules = await getRules();
+    const ruleBoardIds = Array.from(
+      new Set(
+        rules
+          .filter(
+            (rule) =>
+              rule.enabled && rule.trigger.type === 'seiUpdated' && Boolean(rule.boardId),
+          )
+          .map((rule) => rule.boardId),
+      ),
+    );
+    const boardResults = await mapLimit(ruleBoardIds, 2, async (boardId) => {
+      try {
+        return { cards: await this.getBoardCards(boardId, true, true), failed: false };
+      } catch {
+        // Um quadro removido/indisponível não pode impedir as novidades dos
+        // demais. Ele fica marcado para não consumirmos processos sem prova.
+        return { cards: [] as TrelloCard[], failed: true };
+      }
+    });
+    const boardsFailed = boardResults.some((result) => result.failed);
+    const cards = mergeById(
+      ...boardResults.map((result) => result.cards),
+      allLinked,
+    );
     const relevant = cards.filter((card) => card.links.some((link) => processes.has(link)));
-    if (relevant.length === 0) return { applied: 0 };
+    if (relevant.length === 0) {
+      return {
+        applied: 0,
+        failedProcesses: boardsFailed ? Array.from(processes) : [],
+      };
+    }
 
     let applied = 0;
+    const failed = new Set<string>();
     const touched: TrelloCard[] = [];
     const counts = new Map<string, number>();
     const log: RuleLogEntry[] = [];
@@ -1050,7 +1191,19 @@ export class TrelloRepository {
           touched.push(result.card);
         }
       } catch {
-        // Uma falha isolada não interrompe as demais cartões.
+        // Mantém o processo pendente para a próxima leitura tentar de novo.
+        for (const link of card.links) {
+          if (processes.has(link)) failed.add(link);
+        }
+      }
+    }
+
+    if (boardsFailed) {
+      // Processos que não apareceram em nenhum cartão podem estar justamente
+      // no quadro que falhou: mantém pendentes em vez de consumir a novidade.
+      const covered = new Set(relevant.flatMap((card) => card.links));
+      for (const number of processes) {
+        if (!covered.has(number)) failed.add(number);
       }
     }
 
@@ -1058,7 +1211,7 @@ export class TrelloRepository {
     if (touched.length > 0) await mergeSyncSnapshot(touched);
     await recordRuleApplications(counts, 'auto');
     await pushRuleLog(log);
-    return { applied };
+    return { applied, failedProcesses: Array.from(failed) };
   }
 
   private collectRuleRunDiff(
@@ -1129,7 +1282,6 @@ export class TrelloRepository {
     for (const move of run.moves) {
       try {
         const card = await this.getCard(move.cardId, true);
-        if (card.links.length === 0) continue;
         if (card.idList !== move.toListId) continue;
         await this.client.put(`/cards/${card.id}`, { idList: move.fromListId });
         touched.push(await this.getCard(card.id, true));
@@ -1142,9 +1294,8 @@ export class TrelloRepository {
     for (const change of run.labels) {
       try {
         const card = await this.getCard(change.cardId, true);
-        if (card.links.length === 0) continue;
         const has = card.labels.some((label) => label.id === change.labelId);
-        if (change.added === has) continue;
+        if (change.added !== has) continue;
         if (change.added) {
           await this.client.delete(`/cards/${card.id}/idLabels/${change.labelId}`);
         } else {
@@ -1160,7 +1311,6 @@ export class TrelloRepository {
     for (const change of run.dates) {
       try {
         const card = await this.getCard(change.cardId, true);
-        if (card.links.length === 0) continue;
         if ((card.start ?? null) !== (change.start ?? null)) continue;
         if ((card.due ?? null) !== (change.due ?? null)) continue;
         const body: Record<string, string> = {};
@@ -1182,7 +1332,6 @@ export class TrelloRepository {
     for (const change of run.completes) {
       try {
         const card = await this.getCard(change.cardId, true);
-        if (card.links.length === 0) continue;
         if (card.dueComplete !== change.value) continue;
         await this.client.put(`/cards/${card.id}`, { dueComplete: change.previous });
         touched.push(await this.getCard(card.id, true));

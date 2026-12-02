@@ -633,6 +633,13 @@ describe('TrelloRepository', () => {
           { id: 'list-done', name: 'Concluídos' },
         ];
       }
+      if (path === '/boards/board-1/cards') {
+        return [
+          rawCard({ id: 'card-1', desc: `SEI ${PROCESS}`, dueComplete: true }),
+          rawCard({ id: 'card-2', desc: `SEI ${PROCESS}`, dueComplete: false }),
+        ];
+      }
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
       if (path.startsWith('/boards/')) return [];
       if (path === '/cards/card-1') {
         return rawCard({
@@ -704,6 +711,18 @@ describe('TrelloRepository', () => {
           { id: 'list-done', name: 'Concluídos' },
         ];
       }
+      if (path === '/boards/board-1/cards') {
+        return [
+          rawCard({
+            id: 'card-1',
+            desc: `SEI ${PROCESS}`,
+            dueComplete: true,
+            idList: currentList,
+            list: { id: currentList, name: 'Lista' },
+          }),
+        ];
+      }
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
       if (path.startsWith('/boards/')) return [];
       return rawCard({
         id: 'card-1',
@@ -838,6 +857,17 @@ describe('TrelloRepository', () => {
           ],
         };
       }
+      if (path === '/boards/board-1/cards') {
+        return [
+          rawCard({
+            id: 'card-1',
+            desc: `SEI ${PROCESS}`,
+            due: state.due,
+            dueComplete: state.dueComplete,
+          }),
+        ];
+      }
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
       if (path.startsWith('/boards/')) return [];
       return rawCard({
         id: 'card-1',
@@ -887,6 +917,7 @@ describe('TrelloRepository', () => {
 
     const client = fakeClient();
     vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'DEMANDAS ENG' }];
       if (path === '/search') {
         return {
           cards: [
@@ -917,6 +948,42 @@ describe('TrelloRepository', () => {
       value: 'label-novo',
     });
     expect(client.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('mantém a novidade pendente quando a lista de destino da regra não existe', async () => {
+    mocks.settings = { ...mocks.settings, defaultBoardId: '' };
+    mocks.rules = [
+      {
+        id: 'rule-sei',
+        name: 'Processo atualizado vai para lista removida',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'seiUpdated' },
+        actions: [{ type: 'moveToList', listId: 'list-removida' }],
+      },
+    ];
+
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
+      if (path === '/search') {
+        return { cards: [rawCard({ id: 'card-1', desc: `SEI ${PROCESS}` })] };
+      }
+      if (path === '/boards/board-1/lists') {
+        return [{ id: 'list-1', name: 'Lista' }];
+      }
+      if (path === '/boards/board-1/cards') {
+        return [rawCard({ id: 'card-1', desc: `SEI ${PROCESS}` })];
+      }
+      return rawCard({ id: 'card-1', desc: `SEI ${PROCESS}` });
+    });
+
+    const repo = repository(client);
+    const result = await repo.applySeiUpdateRules([PROCESS]);
+
+    expect(result.applied).toBe(0);
+    expect(result.failedProcesses).toContain(PROCESS);
+    expect(client.put).not.toHaveBeenCalled();
   });
 
   it('move o cartão que está na lista do gatilho quando o processo é atualizado', async () => {
@@ -976,6 +1043,173 @@ describe('TrelloRepository', () => {
     expect(currentList).toBe('list-demandas');
   });
 
+  it('encontra o cartão pelo quadro da regra mesmo se a busca não retornar nada', async () => {
+    mocks.settings = { ...mocks.settings, defaultBoardId: '' };
+    mocks.rules = [
+      {
+        id: 'rule-sei-board',
+        name: 'Aguardando info atualizado vai para Demandas',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'seiUpdated', listId: 'list-aguardando' },
+        actions: [{ type: 'moveToList', listId: 'list-demandas' }],
+      },
+    ];
+
+    let currentList = 'list-aguardando';
+    const card = () =>
+      rawCard({
+        id: 'card-1',
+        desc: `SEI ${PROCESS}`,
+        idList: currentList,
+        list: { id: currentList, name: currentList === 'list-demandas' ? 'Demandas' : 'Aguardando info' },
+      });
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/search') return { cards: [] };
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'DEMANDAS ENG' }];
+      if (path === '/boards/board-1/lists') {
+        return [
+          { id: 'list-aguardando', name: 'Aguardando info' },
+          { id: 'list-demandas', name: 'Demandas' },
+        ];
+      }
+      if (path === '/boards/board-1/labels') return [];
+      if (path === '/boards/board-1/cards') return [card()];
+      if (path.startsWith('/boards/')) return [];
+      return card();
+    });
+    vi.mocked(client.put).mockImplementation(async (_path: string, body?: unknown) => {
+      const patch = body as { idList?: string } | undefined;
+      if (patch?.idList) currentList = patch.idList;
+      return {};
+    });
+
+    const repo = repository(client);
+    const result = await repo.applySeiUpdateRules([PROCESS]);
+
+    expect(result.applied).toBe(1);
+    expect(currentList).toBe('list-demandas');
+  });
+
+  it('usa o cartão fresco do quadro da regra em vez da busca antiga', async () => {
+    mocks.settings = { ...mocks.settings, defaultBoardId: '' };
+    mocks.rules = [
+      {
+        id: 'rule-sei-fresh',
+        name: 'Aguardando info atualizado vai para Demandas',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'seiUpdated', listId: 'list-aguardando' },
+        actions: [{ type: 'moveToList', listId: 'list-demandas' }],
+      },
+    ];
+
+    let currentList = 'list-aguardando';
+    const stale = rawCard({
+      id: 'card-1',
+      desc: `SEI ${PROCESS}`,
+      idList: 'list-demandas',
+      list: { id: 'list-demandas', name: 'Demandas' },
+    });
+    const fresh = () =>
+      rawCard({
+        id: 'card-1',
+        desc: `SEI ${PROCESS}`,
+        idList: currentList,
+        list: { id: currentList, name: currentList === 'list-demandas' ? 'Demandas' : 'Aguardando info' },
+      });
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/search') return { cards: [stale] };
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'DEMANDAS ENG' }];
+      if (path === '/boards/board-1/lists') {
+        return [
+          { id: 'list-aguardando', name: 'Aguardando info' },
+          { id: 'list-demandas', name: 'Demandas' },
+        ];
+      }
+      if (path === '/boards/board-1/labels') return [];
+      if (path === '/boards/board-1/cards') return [fresh()];
+      if (path.startsWith('/boards/')) return [];
+      return fresh();
+    });
+    vi.mocked(client.put).mockImplementation(async (_path: string, body?: unknown) => {
+      const patch = body as { idList?: string } | undefined;
+      if (patch?.idList) currentList = patch.idList;
+      return {};
+    });
+
+    const repo = repository(client);
+    const result = await repo.applySeiUpdateRules([PROCESS]);
+
+    expect(result.applied).toBe(1);
+    expect(currentList).toBe('list-demandas');
+  });
+
+  it('mantém o processo pendente quando uma ação da regra falha', async () => {
+    mocks.settings = { ...mocks.settings, defaultBoardId: '' };
+    mocks.rules = [
+      {
+        id: 'rule-sei-fail',
+        name: 'Aguardando info atualizado vai para Demandas',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'seiUpdated', listId: 'list-aguardando' },
+        actions: [{ type: 'moveToList', listId: 'list-demandas' }],
+      },
+    ];
+
+    const failing = rawCard({
+      id: 'card-1',
+      desc: `SEI ${PROCESS}`,
+      idList: 'list-aguardando',
+      list: { id: 'list-aguardando', name: 'Aguardando info' },
+    });
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'DEMANDAS ENG' }];
+      if (path === '/search') return { cards: [failing] };
+      if (path === '/boards/board-1/lists') {
+        return [
+          { id: 'list-aguardando', name: 'Aguardando info' },
+          { id: 'list-demandas', name: 'Demandas' },
+        ];
+      }
+      if (path === '/boards/board-1/labels') return [];
+      if (path.startsWith('/boards/')) return [];
+      return failing;
+    });
+    vi.mocked(client.put).mockRejectedValue(new Error('falha temporária'));
+
+    const repo = repository(client);
+    const result = await repo.applySeiUpdateRules([PROCESS]);
+
+    expect(result.applied).toBe(0);
+    expect(result.failedProcesses).toContain(PROCESS);
+  });
+
+  it('não cai em cache velho quando a busca do SEI falha na aplicação de regra', async () => {
+    mocks.settings = { ...mocks.settings, defaultBoardId: '' };
+    mocks.rules = [
+      {
+        id: 'rule-sei-search',
+        name: 'Regra de novidade',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'seiUpdated' },
+        actions: [{ type: 'moveToTop' }],
+      },
+    ];
+
+    const client = fakeClient();
+    vi.mocked(client.get).mockRejectedValue(new Error('rate limit'));
+
+    const repo = repository(client);
+
+    await expect(repo.applySeiUpdateRules([PROCESS])).rejects.toThrow('rate limit');
+  });
+
   it('aplicar agora ignora cartões que já estão na lista de destino', async () => {
     mocks.settings = { ...mocks.settings, defaultBoardId: '' };
     mocks.rules = [
@@ -1005,6 +1239,25 @@ describe('TrelloRepository', () => {
           ],
         };
       }
+      if (path === '/boards/board-1/lists') {
+        return [
+          { id: 'list-1', name: 'Lista' },
+          { id: 'list-done', name: 'Concluídos' },
+        ];
+      }
+      if (path === '/boards/board-1/cards') {
+        return [
+          rawCard({
+            id: 'card-1',
+            desc: `SEI ${PROCESS}`,
+            dueComplete: true,
+            idList: 'list-done',
+            list: { id: 'list-done', name: 'Concluídos' },
+          }),
+          rawCard({ id: 'card-2', desc: `SEI ${PROCESS}`, dueComplete: true }),
+        ];
+      }
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
       if (path.startsWith('/boards/')) return [];
       return rawCard({ id: 'card-2', desc: `SEI ${PROCESS}`, dueComplete: true });
     });
@@ -1039,6 +1292,10 @@ describe('TrelloRepository', () => {
           { id: 'list-2', name: 'Demandas' },
         ];
       }
+      if (path === '/boards/board-1/cards') {
+        return [rawCard({ id: 'card-1', desc: `SEI ${PROCESS}` })];
+      }
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
       if (path.startsWith('/boards/')) return [];
       return rawCard({ id: 'card-1', desc: `SEI ${PROCESS}` });
     });

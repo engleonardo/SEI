@@ -167,7 +167,7 @@ function App() {
   );
 
   const activateSeiSites = useCallback(async () => {
-    const granted = (await hasBroadSiteAccess()) || (await requestBroadSiteAccess());
+    const granted = (await requestBroadSiteAccess()) || (await hasBroadSiteAccess());
     setSitePermission(granted);
     if (!granted) {
       notify({

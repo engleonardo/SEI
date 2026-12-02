@@ -5,7 +5,7 @@ import { findCommandBar, findProcessRows, findProcessTable, parseTooltip } from 
 import { getSettings, watchSettings } from '../../core/storage/settings';
 import { callRpc } from '../../core/messaging/client';
 import { createShadowHost, mountReact } from '../shadow';
-import { setThemePreference } from '../theme';
+import { effectiveTheme, getThemePreference, setThemePreference } from '../theme';
 import { matchesProcess } from '../filters';
 import { ListToolbar } from './ListToolbar';
 import { ProcessRowCards } from './ProcessRowCards';
@@ -103,6 +103,9 @@ export class ListManager {
   private refreshTimer: number | null = null;
   private catalogTimer: number | null = null;
   private catalogSignature = '';
+  private catalogPendingSignature = '';
+  private mediaQuery: MediaQueryList | null = null;
+  private onMediaChange: (() => void) | null = null;
   private destroyed = false;
   private theme: 'light' | 'dark' = 'light';
   private table: HTMLTableElement | null = null;
@@ -112,20 +115,22 @@ export class ListManager {
 
   async start(): Promise<void> {
     const settings = await getSettings();
-    this.theme = settings.theme === 'dark' ? 'dark' : 'light';
+    if (this.destroyed) return;
     setThemePreference(settings.theme);
+    this.theme = effectiveTheme();
 
     this.mountToolbar();
     this.prepareTable();
     this.unsubscribe = listStore.subscribe(() => this.scheduleSync());
     this.unwatchSettings = watchSettings((next) => {
-      const theme = next.theme === 'dark' ? 'dark' : 'light';
       setThemePreference(next.theme);
+      const theme = effectiveTheme();
       if (theme === this.theme) return;
       this.theme = theme;
       for (const entry of this.entries.values()) this.restoreCardShell(entry);
       this.scheduleSync();
     });
+    this.watchMediaTheme();
     this.observer = new MutationObserver(() => this.scheduleReconcile());
     this.observer.observe(document.body, { childList: true, subtree: true });
 
@@ -178,6 +183,13 @@ export class ListManager {
     if (this.keyHandler) document.removeEventListener('keydown', this.keyHandler);
     this.unsubscribe?.();
     this.unwatchSettings?.();
+    if (this.mediaQuery && this.onMediaChange) {
+      if (typeof this.mediaQuery.removeEventListener === 'function') {
+        this.mediaQuery.removeEventListener('change', this.onMediaChange);
+      } else {
+        this.mediaQuery.removeListener?.(this.onMediaChange);
+      }
+    }
     if (this.timer) window.clearTimeout(this.timer);
     if (this.catalogTimer) window.clearTimeout(this.catalogTimer);
     if (this.refreshTimer) window.clearInterval(this.refreshTimer);
@@ -198,6 +210,24 @@ export class ListManager {
 
     this.toolbarRoot?.unmount();
     this.toolbarHost?.remove();
+  }
+
+  private watchMediaTheme(): void {
+    if (typeof window.matchMedia !== 'function') return;
+    this.mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    this.onMediaChange = () => {
+      if (getThemePreference() !== 'auto') return;
+      const theme = effectiveTheme();
+      if (theme === this.theme) return;
+      this.theme = theme;
+      for (const entry of this.entries.values()) this.restoreCardShell(entry);
+      this.scheduleSync();
+    };
+    if (typeof this.mediaQuery.addEventListener === 'function') {
+      this.mediaQuery.addEventListener('change', this.onMediaChange);
+    } else {
+      this.mediaQuery.addListener?.(this.onMediaChange);
+    }
   }
 
   private scheduleReconcile(): void {
@@ -365,6 +395,19 @@ export class ListManager {
   private reconcile(): void {
     if (this.destroyed) return;
 
+    // Navegação AJAX do SEI pode substituir a barra/tabela sem trocar a URL.
+    if (this.toolbarHost && !this.toolbarHost.isConnected) {
+      this.toolbarRoot?.unmount();
+      this.toolbarRoot = null;
+      this.toolbarHost.remove();
+      this.toolbarHost = null;
+      this.mountToolbar();
+    }
+    if (this.table && !this.table.isConnected) {
+      this.restoreTable();
+      this.prepareTable();
+    }
+
     const infos = collectRows();
     const connected = new Set<HTMLTableRowElement>();
     this.queueProcessCatalog(infos);
@@ -398,10 +441,29 @@ export class ListManager {
       existing.cardRow.isConnected &&
       existing.spacerRow.isConnected
     ) {
+      const processChanged = existing.processNumber !== info.processNumber;
+      const specificationChanged = existing.specification !== info.specification;
       existing.processNumber = info.processNumber;
       existing.specification = info.specification;
       existing.url = info.url;
+      existing.anchor = info.anchor;
       existing.highlight = info.highlight;
+      if (processChanged || specificationChanged) {
+        existing.actionRoot.render(
+          <RowAction
+            processNumber={existing.processNumber}
+            specification={existing.specification}
+            highlight={existing.highlight}
+          />,
+        );
+        existing.cardRoot?.render(
+          <ProcessRowCards
+            processNumber={existing.processNumber}
+            compact
+            highlight={existing.highlight}
+          />,
+        );
+      }
       return;
     }
 
@@ -499,11 +561,6 @@ export class ListManager {
         state.filters,
       );
 
-      if (visible) {
-        visibleRows += 1;
-        visibleCards += cards.length;
-      }
-
       const highlight = isHighlighted(entry.row, entry.anchor);
       if (highlight !== entry.highlight) {
         entry.highlight = highlight;
@@ -525,6 +582,10 @@ export class ListManager {
 
       this.applyFilter(entry.row, visible);
       const rowVisible = window.getComputedStyle(entry.row).display !== 'none';
+      if (visible && rowVisible) {
+        visibleRows += 1;
+        visibleCards += cards.length;
+      }
       const shouldShowCards = visible && rowVisible && cards.length > 0;
 
       entry.cardRow.style.display = shouldShowCards ? '' : 'none';
@@ -592,18 +653,34 @@ export class ListManager {
           `${record.number}|${record.specification}|${record.processType}|${record.url}|${record.unread ? 1 : 0}`,
       )
       .join('\n');
-    if (signature === this.catalogSignature) return;
-    this.catalogSignature = signature;
+    if (signature === this.catalogSignature || signature === this.catalogPendingSignature) return;
+    this.catalogPendingSignature = signature;
 
     if (this.catalogTimer) window.clearTimeout(this.catalogTimer);
     this.catalogTimer = window.setTimeout(() => {
       this.catalogTimer = null;
       void callRpc('processes:upsert', { processes: records })
         .then((result) => {
+          // Só considera a assinatura enviada depois do sucesso: se o worker
+          // reiniciar, a próxima reconciliação precisa tentar de novo.
+          this.catalogSignature = signature;
+          this.catalogPendingSignature = '';
           if (result.rulesApplied > 0) void loadList();
+          if ((result.rulesFailed ?? 0) > 0) this.scheduleCatalogRetry(infos);
         })
-        .catch(() => undefined);
+        .catch(() => {
+          this.catalogPendingSignature = '';
+          this.scheduleCatalogRetry(infos);
+        });
     }, 1_200);
+  }
+
+  private scheduleCatalogRetry(infos: SeiProcessRow[]): void {
+    if (this.destroyed || this.catalogTimer) return;
+    this.catalogTimer = window.setTimeout(() => {
+      this.catalogTimer = null;
+      this.queueProcessCatalog(infos);
+    }, 60_000);
   }
 
   private applyFilter(row: HTMLTableRowElement, visible: boolean): void {

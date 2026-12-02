@@ -3,6 +3,40 @@
 Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o projeto usa [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.8.3] - 2026-12-02
+
+### Adicionado
+
+- **Tema automático** agora aparece nas Preferências e acompanha o tema do sistema também nos cartões injetados no SEI.
+- **Filtro “Todos”** na opção “Vínculo com o SEI” do dashboard.
+- **Renomear coluna do Kanban por teclado** (Enter ou F2) e indicador visível de foco no editor de descrição.
+- Aviso quando o “Aplicar agora” conclui com cartões que falharam, em vez de reportar sucesso integral.
+
+### Corrigido
+
+- **Desvincular cartão** não remove mais o cartão da lista quando ainda há outro processo vinculado.
+- **Desfazer regra** agora reverte etiquetas e também cartões sem vínculo com o SEI.
+- **Novidade do SEI não é consumida em falha**: lista de destino removida, modelo de checklist excluído, erro de leitura ou falha em um quadro mantêm o processo pendente para nova tentativa.
+- **Regras não duplicam ações** quando duas leituras do Trello acontecem ao mesmo tempo (dashboard + painel do SEI); leituras “fresh” e merges de snapshot são serializados.
+- **Aplicar agora** lê o quadro da própria regra, ignora cache/busca antiga e não executa regras automáticas na prévia.
+- **Retry de novidade** volta a acontecer quando o envio ou as regras falham.
+- **Sincronização**: snapshot e settings não perdem escritas concorrentes; pull não sobrescreve edição feita durante a leitura do remoto; regras ausentes no remoto preservam as locais; quadro/lista de configuração são encontrados pelo ID salvo mesmo após renomear.
+- **Logout e modo sem Trello** limpam os modelos de checklist; backup importado no modo sem Trello não é apagado ao sair do modo; migração legada remove tokens do `storage.sync`.
+- **OAuth** não ressuscita sessão após logout nem sobrescreve o login de outra conta.
+- **POST** de comentário/checklist/cartão não é repetido em timeout/5xx, evitando duplicatas.
+- **Dashboard**: filtro “Concluídos” voltou a funcionar e as métricas usam o escopo do quadro, não a lista já filtrada.
+- **Filtros** limpam a busca e contam corretamente; no dashboard, o quadro é escopo e não filtro.
+- **Modais**: foco inicial correto, Tab fica preso, Esc fecha só o modal do topo e o foco anterior é restaurado dentro do Shadow DOM.
+- **Checklist e anexos** atualizam os contadores do cartão após adicionar, remover ou concluir itens.
+- **Novo cartão** não fica invisível quando uma etiqueta falha ao ser aplicada.
+- **Compartilhar**, **vínculo em lote**, **sugestão de origem em Sites** e **renomear coluna** não usam mais respostas/estados atrasados.
+- **Descrição**: blocos `<div>` do navegador preservam quebras, colar imagem sem texto não é bloqueado silenciosamente e as setas ficam contidas também em checkbox/radio do Shadow DOM.
+
+### Alterado
+
+- A versão do Firefox volta a seguir o `package.json` (o hotfix 1.8.2.1 era exclusivo da 1.8.2).
+- Nenhuma permissão nova foi adicionada.
+
 ## [1.8.2.1] - 2026-11-30
 
 ### Corrigido
