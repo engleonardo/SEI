@@ -114,6 +114,26 @@ async function clearDirty(): Promise<void> {
 }
 
 async function findBoard(client: TrelloClient): Promise<BoardLite | null> {
+  // O ID salvo no meta continua válido mesmo se o quadro for renomeado; usar o
+  // nome sozinho criaria um segundo quadro de configuração.
+  const meta = await readMeta();
+  if (meta.boardId) {
+    try {
+      const board = await client.get<BoardLite>(`/boards/${meta.boardId}`, {
+        fields: 'id,name',
+      });
+      if (board?.id) {
+        if (board.name !== CONFIG_BOARD_NAME && isConfigBoardName(board.name)) {
+          await client.put(`/boards/${board.id}`, { name: CONFIG_BOARD_NAME });
+          board.name = CONFIG_BOARD_NAME;
+        }
+        return board;
+      }
+    } catch {
+      // quadro removido/fechado: tenta pelo nome abaixo
+    }
+  }
+
   const boards = await client.get<BoardLite[]>('/members/me/boards', {
     filter: 'all',
     fields: 'id,name',
@@ -129,6 +149,18 @@ async function findBoard(client: TrelloClient): Promise<BoardLite | null> {
 }
 
 async function findList(client: TrelloClient, boardId: string): Promise<ListLite | null> {
+  const meta = await readMeta();
+  if (meta.listId) {
+    try {
+      const list = await client.get<ListLite>(`/lists/${meta.listId}`, {
+        fields: 'id,name',
+      });
+      if (list?.id) return list;
+    } catch {
+      // lista removida: tenta pelo nome abaixo
+    }
+  }
+
   const lists = await client.get<ListLite[]>(`/boards/${boardId}/lists`, {
     fields: 'id,name',
   });
@@ -158,7 +190,7 @@ function parseRemote(json: string): RemoteConfig | null {
     return {
       v: typeof parsed.v === 'number' ? parsed.v : 1,
       updatedAt: parsed.updatedAt,
-      rules: Array.isArray(parsed.rules) ? parsed.rules : [],
+      rules: Array.isArray(parsed.rules) ? parsed.rules : undefined,
       settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {},
       templates: Array.isArray(parsed.templates) ? parsed.templates : undefined,
     };
@@ -235,9 +267,11 @@ async function localSnapshot(): Promise<RemoteConfig> {
 }
 
 function isDefaultSeed(rules: RemoteConfig['rules']): boolean {
-  if (!Array.isArray(rules) || rules.length !== 1) return false;
-  const rule = rules[0] as Record<string, unknown>;
-  return rule.name === 'Nova regra' && !rule.enabled && !rule.boardId;
+  if (!Array.isArray(rules) || rules.length === 0) return false;
+  return rules.every((rule) => {
+    const id = (rule as Record<string, unknown> | null)?.id;
+    return typeof id === 'string' && id.startsWith('rule_default_');
+  });
 }
 
 interface ConfigBackup {
@@ -305,7 +339,9 @@ function isMeaningful(config: RemoteConfig): boolean {
 }
 
 async function applyRemote(config: RemoteConfig): Promise<void> {
-  await saveRules(Array.isArray(config.rules) ? config.rules : []);
+  // Configuração remota sem `rules` (versão antiga/parcial) preserva as regras
+  // locais, assim como já acontece com os modelos.
+  if (Array.isArray(config.rules)) await saveRules(config.rules);
   // Configuração antiga (1.8.0) não tem modelos; nesse caso preserva os locais.
   if (Array.isArray(config.templates)) {
     await replaceChecklistTemplates(config.templates);
@@ -396,6 +432,11 @@ async function runSync(options: { force?: boolean } = {}): Promise<SyncResult> {
   const { config, boardId, listId } = remote;
 
   if (config.updatedAt > meta.updatedAt) {
+    // Uma edição local pode ter acontecido durante a leitura do remoto. Nesse
+    // caso não sobrescreva o que o usuário acabou de salvar.
+    if (pendingPush || (await readDirty())) {
+      return { pulled: false, pushed: false, skipped: true, updatedAt: meta.updatedAt };
+    }
     await applyRemote(config);
     await markSyncChanged();
     await writeMeta({ boardId, listId, updatedAt: config.updatedAt, lastAttemptAt: now });

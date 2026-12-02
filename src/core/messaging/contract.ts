@@ -177,7 +177,7 @@ export interface RpcMap {
   'rules:save': { payload: { rules: Rule[] }; result: Rule[] };
   'rules:apply-now': {
     payload: { ruleId: string; dryRun?: boolean };
-    result: { applied: number; total: number };
+    result: { applied: number; total: number; failed?: number };
   };
   'rules:last-run': { payload: undefined; result: RuleRun | null };
   'rules:stats': { payload: undefined; result: RuleStats };
@@ -191,7 +191,7 @@ export interface RpcMap {
   'processes:list': { payload: undefined; result: ProcessRecord[] };
   'processes:upsert': {
     payload: { processes: Array<Partial<ProcessRecord> & { number: string }> };
-    result: { updated: number; total: number; rulesApplied: number };
+    result: { updated: number; total: number; rulesApplied: number; rulesFailed?: number };
   };
 }
 

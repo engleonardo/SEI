@@ -95,3 +95,7 @@ export async function deleteChecklistTemplate(id: string): Promise<ChecklistTemp
   await browser.storage.local.set({ [TEMPLATES_KEY]: next });
   return next;
 }
+
+export async function clearChecklistTemplates(): Promise<void> {
+  await browser.storage.local.remove(TEMPLATES_KEY);
+}

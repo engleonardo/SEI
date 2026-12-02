@@ -28,6 +28,7 @@ import { clearRuleStats, getRuleStats } from '../storage/rule-stats';
 import { clearRuleLog, getRuleLog } from '../storage/rule-log';
 import { clearPins } from '../storage/pins';
 import {
+  clearChecklistTemplates,
   deleteChecklistTemplate,
   listChecklistTemplates,
   saveChecklistTemplate,
@@ -60,6 +61,7 @@ async function clearDemoConfig(): Promise<void> {
   // Dados do modo sem Trello nunca podem ir para a conta: limpa regras,
   // destino e metadados de sync antes de qualquer leitura/gravação real.
   await clearRules();
+  await clearChecklistTemplates();
   await clearRuleStats();
   await clearRuleLog();
   await clearRuleRuns();
@@ -99,6 +101,32 @@ type HandlerMap = {
   [T in RpcType]: (payload: RpcMap[T]['payload']) => Promise<RpcMap[T]['result']>;
 };
 
+type ProcessUpsertPayload = RpcMap['processes:upsert']['payload'];
+
+let processUpsertQueue: Promise<unknown> = Promise.resolve();
+
+async function handleProcessesUpsert(payload: ProcessUpsertPayload) {
+  const result = await upsertProcessRecords(payload.processes);
+  let rulesApplied = 0;
+  let rulesFailed = 0;
+  // `pending` também inclui novidades detectadas tarde (extensão fechada no
+  // momento da atualização) e que ainda não passaram pelas regras.
+  if (result.pending.length > 0) {
+    try {
+      const applied = await repository.applySeiUpdateRules(result.pending);
+      rulesApplied = applied.applied;
+      const failed = new Set(applied.failedProcesses);
+      const handled = result.pending.filter((number) => !failed.has(number));
+      if (handled.length > 0) await markSeiRulesHandled(handled);
+      rulesFailed = failed.size;
+    } catch {
+      rulesApplied = 0;
+      rulesFailed = result.pending.length;
+    }
+  }
+  return { updated: result.updated, total: result.total, rulesApplied, rulesFailed };
+}
+
 const handlers = {
   'settings:get': () => getSettings(),
 
@@ -107,6 +135,29 @@ const handlers = {
     let next = await saveSettings(payload);
     if (previous.appKey !== next.appKey || previous.appToken !== next.appToken) {
       await cacheClear();
+      // Trocar de credenciais é trocar de conta. Estado local da conta anterior
+      // (regras, modelos, destino e histórico) não pode ser enviado à nova.
+      if (previous.appKey && previous.appToken && next.appKey && next.appToken) {
+        cancelConfigSync();
+        await clearRules();
+        await clearChecklistTemplates();
+        await clearRuleStats();
+        await clearRuleLog();
+        await clearRuleRuns();
+        await clearProcesses();
+        await clearMirrors();
+        await clearPins();
+        await clearLastActionTab();
+        await clearSyncSnapshot();
+        await clearConfigSyncMeta();
+        await clearLocalConfigBackup();
+        next = await saveSettings({
+          defaultBoardId: '',
+          defaultBoardName: '',
+          defaultListId: '',
+          defaultListName: '',
+        });
+      }
     }
     if (!previous.skipTrello && next.skipTrello) {
       // Entrando no modo sem Trello: nenhum push pendente pode escapar.
@@ -197,6 +248,7 @@ const handlers = {
       });
       await cacheClear();
       await clearRules();
+      await clearChecklistTemplates();
       await clearRuleStats();
       await clearRuleLog();
       await clearRuleRuns();
@@ -226,6 +278,9 @@ const handlers = {
 
   'settings:import': async ({ data, importRules }) => {
     const result = await importBackup(data, { importRules });
+    // O backup antigo não deve voltar por cima da configuração importada no
+    // próximo login (restoreLocalConfig).
+    await clearLocalConfigBackup();
     // Destino, sites e credenciais podem ter mudado: o cache e o snapshot
     // antigos não valem mais para o novo conjunto de configurações.
     await cacheClear();
@@ -438,23 +493,18 @@ const handlers = {
 
   'processes:list': () => listProcessRecords(),
 
-  'processes:upsert': async ({ processes }) => {
-    const result = await upsertProcessRecords(processes);
-    let rulesApplied = 0;
-    // `pending` também inclui novidades detectadas tarde (extensão fechada no
-    // momento da atualização) e que ainda não passaram pelas regras.
-    if (result.pending.length > 0) {
-      try {
-        const applied = await repository.applySeiUpdateRules(result.pending);
-        rulesApplied = applied.applied;
-        const failed = new Set(applied.failedProcesses);
-        const handled = result.pending.filter((number) => !failed.has(number));
-        if (handled.length > 0) await markSeiRulesHandled(handled);
-      } catch {
-        rulesApplied = 0;
-      }
-    }
-    return { updated: result.updated, total: result.total, rulesApplied };
+  'processes:upsert': (payload) => {
+    // Duas abas/páginas podem enviar a mesma novidade ao mesmo tempo. Serializa
+    // para que a segunda leia o catálogo já marcado e não repita as regras.
+    const run = processUpsertQueue.then(
+      () => handleProcessesUpsert(payload),
+      () => handleProcessesUpsert(payload),
+    );
+    processUpsertQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   },
 } satisfies HandlerMap;
 
@@ -529,7 +579,7 @@ const demoHandlers = {
     boardCount: 2,
   }),
   'sync:config': async () => ({ pulled: false, pushed: false, skipped: true, updatedAt: 0 }),
-  'rules:apply-now': async () => ({ applied: 0, total: 0 }),
+  'rules:apply-now': async () => ({ applied: 0, total: 0, failed: 0 }),
   'rules:undo': async () => ({ reverted: 0, total: 0, cards: 0 }),
 } satisfies Partial<HandlerMap>;
 

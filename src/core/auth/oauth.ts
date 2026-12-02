@@ -265,7 +265,13 @@ export async function handleOAuthCallbackMessage(
   }
 }
 
-async function refreshSessionInternal(session: OAuthSession, fetchImpl: typeof fetch): Promise<OAuthSession> {
+let authGeneration = 0;
+
+async function refreshSessionInternal(
+  session: OAuthSession,
+  fetchImpl: typeof fetch,
+  generation: number,
+): Promise<OAuthSession> {
   const tokens = await requestTokens(
     {
       grant_type: 'refresh_token',
@@ -274,8 +280,9 @@ async function refreshSessionInternal(session: OAuthSession, fetchImpl: typeof f
     },
     fetchImpl,
   ).catch(async (error: unknown) => {
-    if (error instanceof TrelloError && error.code === 'auth') {
-      await clearSession();
+    if (error instanceof TrelloError && error.code === 'auth' && generation === authGeneration) {
+      const current = await readSession();
+      if (current && current.refreshToken === session.refreshToken) await clearSession();
     }
     throw error;
   });
@@ -287,25 +294,32 @@ async function refreshSessionInternal(session: OAuthSession, fetchImpl: typeof f
     expiresAt: tokens.expiresAt,
     scope: tokens.scope ?? session.scope,
   };
-  await writeSession(next);
+  // Logout ou login de outra conta durante a renovação: não ressuscite a sessão.
+  if (generation === authGeneration) {
+    const current = await readSession();
+    if (current && current.refreshToken === session.refreshToken) await writeSession(next);
+  }
   return next;
 }
 
-let refreshInFlight: Promise<OAuthSession> | null = null;
+let refreshInFlight: { token: string; promise: Promise<OAuthSession> } | null = null;
 
 /**
  * O refresh token é rotativo: duas renovações simultâneas com o mesmo token
- * fazem uma delas falhar e derrubar a sessão. Compartilha a renovação em voo.
+ * fazem uma delas falhar e derrubar a sessão. Compartilha a renovação em voo
+ * apenas para a mesma sessão.
  */
 export function refreshSession(
   session: OAuthSession,
   fetchImpl: typeof fetch = fetch,
 ): Promise<OAuthSession> {
-  if (refreshInFlight) return refreshInFlight;
-  refreshInFlight = refreshSessionInternal(session, fetchImpl).finally(() => {
-    refreshInFlight = null;
+  if (refreshInFlight?.token === session.refreshToken) return refreshInFlight.promise;
+  const generation = authGeneration;
+  const promise = refreshSessionInternal(session, fetchImpl, generation).finally(() => {
+    if (refreshInFlight?.promise === promise) refreshInFlight = null;
   });
-  return refreshInFlight;
+  refreshInFlight = { token: session.refreshToken, promise };
+  return promise;
 }
 
 /** Token válido para as chamadas ao Trello (renova quando está perto de expirar). */
@@ -320,6 +334,8 @@ export async function getAccessToken(): Promise<string> {
 }
 
 export async function logout(): Promise<void> {
+  authGeneration += 1;
+  refreshInFlight = null;
   await clearSession();
   await clearPending();
 }

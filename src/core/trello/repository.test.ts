@@ -633,6 +633,13 @@ describe('TrelloRepository', () => {
           { id: 'list-done', name: 'Concluídos' },
         ];
       }
+      if (path === '/boards/board-1/cards') {
+        return [
+          rawCard({ id: 'card-1', desc: `SEI ${PROCESS}`, dueComplete: true }),
+          rawCard({ id: 'card-2', desc: `SEI ${PROCESS}`, dueComplete: false }),
+        ];
+      }
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
       if (path.startsWith('/boards/')) return [];
       if (path === '/cards/card-1') {
         return rawCard({
@@ -704,6 +711,18 @@ describe('TrelloRepository', () => {
           { id: 'list-done', name: 'Concluídos' },
         ];
       }
+      if (path === '/boards/board-1/cards') {
+        return [
+          rawCard({
+            id: 'card-1',
+            desc: `SEI ${PROCESS}`,
+            dueComplete: true,
+            idList: currentList,
+            list: { id: currentList, name: 'Lista' },
+          }),
+        ];
+      }
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
       if (path.startsWith('/boards/')) return [];
       return rawCard({
         id: 'card-1',
@@ -838,6 +857,17 @@ describe('TrelloRepository', () => {
           ],
         };
       }
+      if (path === '/boards/board-1/cards') {
+        return [
+          rawCard({
+            id: 'card-1',
+            desc: `SEI ${PROCESS}`,
+            due: state.due,
+            dueComplete: state.dueComplete,
+          }),
+        ];
+      }
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
       if (path.startsWith('/boards/')) return [];
       return rawCard({
         id: 'card-1',
@@ -918,6 +948,42 @@ describe('TrelloRepository', () => {
       value: 'label-novo',
     });
     expect(client.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('mantém a novidade pendente quando a lista de destino da regra não existe', async () => {
+    mocks.settings = { ...mocks.settings, defaultBoardId: '' };
+    mocks.rules = [
+      {
+        id: 'rule-sei',
+        name: 'Processo atualizado vai para lista removida',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'seiUpdated' },
+        actions: [{ type: 'moveToList', listId: 'list-removida' }],
+      },
+    ];
+
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
+      if (path === '/search') {
+        return { cards: [rawCard({ id: 'card-1', desc: `SEI ${PROCESS}` })] };
+      }
+      if (path === '/boards/board-1/lists') {
+        return [{ id: 'list-1', name: 'Lista' }];
+      }
+      if (path === '/boards/board-1/cards') {
+        return [rawCard({ id: 'card-1', desc: `SEI ${PROCESS}` })];
+      }
+      return rawCard({ id: 'card-1', desc: `SEI ${PROCESS}` });
+    });
+
+    const repo = repository(client);
+    const result = await repo.applySeiUpdateRules([PROCESS]);
+
+    expect(result.applied).toBe(0);
+    expect(result.failedProcesses).toContain(PROCESS);
+    expect(client.put).not.toHaveBeenCalled();
   });
 
   it('move o cartão que está na lista do gatilho quando o processo é atualizado', async () => {
@@ -1173,6 +1239,25 @@ describe('TrelloRepository', () => {
           ],
         };
       }
+      if (path === '/boards/board-1/lists') {
+        return [
+          { id: 'list-1', name: 'Lista' },
+          { id: 'list-done', name: 'Concluídos' },
+        ];
+      }
+      if (path === '/boards/board-1/cards') {
+        return [
+          rawCard({
+            id: 'card-1',
+            desc: `SEI ${PROCESS}`,
+            dueComplete: true,
+            idList: 'list-done',
+            list: { id: 'list-done', name: 'Concluídos' },
+          }),
+          rawCard({ id: 'card-2', desc: `SEI ${PROCESS}`, dueComplete: true }),
+        ];
+      }
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
       if (path.startsWith('/boards/')) return [];
       return rawCard({ id: 'card-2', desc: `SEI ${PROCESS}`, dueComplete: true });
     });
@@ -1207,6 +1292,10 @@ describe('TrelloRepository', () => {
           { id: 'list-2', name: 'Demandas' },
         ];
       }
+      if (path === '/boards/board-1/cards') {
+        return [rawCard({ id: 'card-1', desc: `SEI ${PROCESS}` })];
+      }
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
       if (path.startsWith('/boards/')) return [];
       return rawCard({ id: 'card-1', desc: `SEI ${PROCESS}` });
     });
