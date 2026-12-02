@@ -26,6 +26,29 @@ export interface ShadowHost {
   shadow: ShadowRoot;
 }
 
+const NAVIGATION_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+]);
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  // JSDOM e alguns navegadores antigos não preenchem isContentEditable.
+  if (target.closest('[contenteditable="true"], [contenteditable=""]')) return true;
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
+  if (target instanceof HTMLInputElement) {
+    return !['button', 'checkbox', 'radio', 'submit', 'reset', 'file'].includes(target.type);
+  }
+  return false;
+}
+
 export function createShadowHost(options: ShadowHostOptions = {}): ShadowHost {
   const host = document.createElement('div');
   host.setAttribute('data-sei-flow', '');
@@ -54,6 +77,16 @@ export function createShadowHost(options: ShadowHostOptions = {}): ShadowHost {
   const container = document.createElement('div');
   container.className = 'sf-root';
   shadow.appendChild(container);
+
+  // O SEI escuta setas no documento para trocar de arquivo do processo. Dentro
+  // de um campo da extensão (Shadow DOM), o evento chega ao documento com o
+  // alvo "retargeted" para o host e o SEI acha que não é edição. Segura a
+  // propagação sem prevenir o padrão, para o cursor continuar andando.
+  container.addEventListener('keydown', (event) => {
+    if (!isEditableTarget(event.target)) return;
+    if (NAVIGATION_KEYS.has(event.key)) event.stopPropagation();
+  });
+
   registerThemeHost(host);
 
   return { host, container, shadow };

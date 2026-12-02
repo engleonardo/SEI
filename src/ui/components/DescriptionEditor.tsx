@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Icon } from '../icons';
 import { classNames } from '../utils';
-import { editorHtmlToMarkdown, markdownToEditorHtml } from '../editor/richText';
+import { editorHtmlToMarkdown, markdownToEditorHtml, plainTextToEditorHtml } from '../editor/richText';
 
 export interface DescriptionEditorProps {
   value: string;
@@ -259,7 +259,8 @@ export function DescriptionEditor({
         onPaste={(event) => {
           event.preventDefault();
           const text = event.clipboardData.getData('text/plain');
-          document.execCommand('insertText', false, text);
+          if (!text) return;
+          document.execCommand('insertHTML', false, plainTextToEditorHtml(text));
           emit();
         }}
         onClick={(event) => {

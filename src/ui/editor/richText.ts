@@ -76,6 +76,27 @@ function sanitizeHtml(html: string): string {
   });
 }
 
+function escapeText(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Texto puro colado -> HTML do editor. `insertText` junta as linhas no
+ * contentEditable; `<br>` preserva as quebras que o usuário colou.
+ */
+export function plainTextToEditorHtml(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => escapeText(line))
+    .join('<br>');
+}
+
 /** Markdown do Trello -> HTML seguro para o editor WYSIWYG. */
 export function markdownToEditorHtml(markdown: string): string {
   const html = marked.parse(markdown ?? '', {
