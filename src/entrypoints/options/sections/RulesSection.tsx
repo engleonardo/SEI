@@ -71,6 +71,7 @@ export function RulesSection({
   const [copying, setCopying] = useState(false);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const saveSeq = useRef(0);
+  const pendingSaves = useRef(0);
   const hasUnassignedRules = rules.some((rule) => !rule.boardId);
 
   const loadLastRun = useCallback(async () => {
@@ -176,11 +177,22 @@ export function RulesSection({
   // O background pode puxar configuração nova (login/alarme); recarrega a lista.
   useEffect(() => {
     return watchSyncChanges(() => {
-      // Não recarrega enquanto o usuário digita (o próprio salvamento dispara o sync).
+      // Não recarrega enquanto o usuário edita ou há salvamento pendente (o
+      // próprio salvamento dispara o sync e poderia trazer o estado antigo).
       const focused = document.activeElement;
-      if (focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement) return;
+      if (
+        focused instanceof HTMLTextAreaElement ||
+        focused instanceof HTMLInputElement ||
+        focused instanceof HTMLSelectElement ||
+        pendingSaves.current > 0
+      ) {
+        return;
+      }
       void callRpc('rules:list', undefined)
-        .then((value) => setRules(Array.isArray(value) ? value : []))
+        .then((value) => {
+          if (pendingSaves.current > 0) return;
+          setRules(Array.isArray(value) ? value : []);
+        })
         .catch(() => undefined);
     });
   }, []);
@@ -203,6 +215,8 @@ export function RulesSection({
     }
     setSyncing(true);
     try {
+      // Termina de salvar o que está pendente antes de comparar com o remoto.
+      await queue.current;
       const result = await callRpc('sync:config', { force: true });
       const fresh = await callRpc('rules:list', undefined);
       setRules(fresh);
@@ -224,16 +238,19 @@ export function RulesSection({
   const persist = (next: Rule[], message?: string) => {
     setRules(next);
     const seq = ++saveSeq.current;
+    pendingSaves.current += 1;
     setSaveState('saving');
     queue.current = queue.current
       .then(async () => {
         await callRpc('rules:save', { rules: next });
       })
       .then(() => {
+        pendingSaves.current -= 1;
         if (seq === saveSeq.current) setSaveState('saved');
         if (message) notify({ kind: 'success', text: message });
       })
       .catch((cause) => {
+        pendingSaves.current -= 1;
         if (seq === saveSeq.current) setSaveState('error');
         notify({ kind: 'error', text: errorMessage(cause) });
       });
@@ -241,17 +258,20 @@ export function RulesSection({
 
   const saveNow = () => {
     const seq = ++saveSeq.current;
+    pendingSaves.current += 1;
     setSaveState('saving');
     queue.current = queue.current
       .then(async () => {
         await callRpc('rules:save', { rules });
       })
       .then(() => {
+        pendingSaves.current -= 1;
         if (seq !== saveSeq.current) return;
         setSaveState('saved');
         notify({ kind: 'success', text: 'Regras salvas.' });
       })
       .catch((cause) => {
+        pendingSaves.current -= 1;
         if (seq === saveSeq.current) setSaveState('error');
         notify({ kind: 'error', text: errorMessage(cause) });
       });
@@ -319,7 +339,8 @@ export function RulesSection({
     try {
       // Garante que nenhuma edição pendente sobrescreva a importação.
       await queue.current;
-      const base = mode === 'merge' ? rules : [];
+      const current = await callRpc('rules:list', undefined);
+      const base = mode === 'merge' ? current : [];
       const map = new Map(base.map((rule) => [rule.id, rule]));
       for (const rule of imported) map.set(rule.id, rule);
       const next = Array.from(map.values());
@@ -585,9 +606,13 @@ export function RulesSection({
     setApplying(true);
     try {
       const result = await callRpc('rules:apply-now', { ruleId: confirmApply.rule.id });
+      const failed = result.failed ?? 0;
       notify({
-        kind: 'success',
-        text: `Regra aplicada em ${result.applied} de ${result.total} cartões vinculados.`,
+        kind: failed > 0 ? 'warning' : 'success',
+        text:
+          failed > 0
+            ? `Regra aplicada em ${result.applied} de ${result.total} cartões; ${failed} falharam. Tente novamente.`
+            : `Regra aplicada em ${result.applied} de ${result.total} cartões vinculados.`,
       });
       setConfirmApply(null);
       await Promise.all([loadLastRun(), loadStats()]);

@@ -31,4 +31,11 @@ describe('colar texto no editor', () => {
   it('escapa HTML no texto colado', () => {
     expect(plainTextToEditorHtml('<b>teste</b>')).toBe('&lt;b&gt;teste&lt;/b&gt;');
   });
+
+  it('mantém separação de blocos div gerados pelo navegador', () => {
+    const markdown = editorHtmlToMarkdown('<div>linha1</div><div>linha2</div>');
+    expect(markdown).toContain('linha1');
+    expect(markdown).toContain('linha2');
+    expect(markdown).not.toContain('linha1linha2');
+  });
 });

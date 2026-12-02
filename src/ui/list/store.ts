@@ -1,7 +1,7 @@
 import type { Settings, TrelloCard } from '../../core/domain/types';
 import { callRpc, errorMessage } from '../../core/messaging/client';
 import { markSyncChanged } from '../../core/storage/sync-tick';
-import { EMPTY_FILTERS, type ListFilters } from '../filters';
+import { EMPTY_FILTERS, sanitizeListFilters, type ListFilters } from '../filters';
 import { Store } from '../store';
 
 export interface ListRowCounts {
@@ -26,14 +26,7 @@ function loadFilters(): ListFilters {
   try {
     const raw = window.sessionStorage.getItem(FILTERS_STORAGE_KEY);
     if (!raw) return { ...EMPTY_FILTERS };
-    const parsed = JSON.parse(raw) as Partial<ListFilters>;
-    return {
-      ...EMPTY_FILTERS,
-      ...parsed,
-      labelIds: Array.isArray(parsed.labelIds) ? parsed.labelIds : [],
-      listIds: Array.isArray(parsed.listIds) ? parsed.listIds : [],
-      boardId: typeof parsed.boardId === 'string' ? parsed.boardId : '',
-    };
+    return sanitizeListFilters(JSON.parse(raw));
   } catch {
     return { ...EMPTY_FILTERS };
   }

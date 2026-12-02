@@ -22,6 +22,7 @@ export function DestinationSection({
 }) {
   const [boardId, setBoardId] = useState(settings.defaultBoardId);
   const [listId, setListId] = useState(settings.defaultListId);
+  const [edited, setEdited] = useState(false);
   const [lists, setLists] = useState<TrelloList[]>([]);
   const [loadingLists, setLoadingLists] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -47,6 +48,14 @@ export function DestinationSection({
     if (!boardId && settings.defaultBoardId) setBoardId(settings.defaultBoardId);
     if (!boardId && boards.length > 0) setBoardId(boards[0]?.id ?? '');
   }, [boards, boardId, settings.defaultBoardId]);
+
+  // Um pull de configuração pode mudar o destino em outro navegador. Reflete
+  // aqui, exceto se o usuário já começou a editar sem salvar.
+  useEffect(() => {
+    if (edited) return;
+    setBoardId(settings.defaultBoardId);
+    setListId(settings.defaultListId);
+  }, [edited, settings.defaultBoardId, settings.defaultListId]);
 
   useEffect(() => {
     if (!boardId) {
@@ -98,6 +107,7 @@ export function DestinationSection({
         defaultListName: selectedList.name,
       });
       notify({ kind: 'success', text: 'Quadro e lista padrão atualizados.' });
+      setEdited(false);
       onSaved?.(updated);
     } catch (cause) {
       notify({ kind: 'error', text: errorMessage(cause) });
@@ -125,6 +135,7 @@ export function DestinationSection({
       if (boardDialog === 'create') {
         const created = await callRpc('trello:create-board', { name });
         await reloadBoards();
+        setEdited(true);
         setBoardId(created.id);
         setListId('');
         notify({ kind: 'success', text: 'Quadro criado. Escolha a lista padrão.' });
@@ -228,6 +239,7 @@ export function DestinationSection({
                 className="sfo-select"
                 value={boardId}
                 onChange={(event) => {
+                  setEdited(true);
                   setBoardId(event.target.value);
                   setListId('');
                 }}
@@ -266,7 +278,10 @@ export function DestinationSection({
                 id="sfo-list"
                 className="sfo-select"
                 value={listId}
-                onChange={(event) => setListId(event.target.value)}
+                onChange={(event) => {
+                  setEdited(true);
+                  setListId(event.target.value);
+                }}
                 disabled={loadingLists || lists.length === 0}
               >
                 {lists.length === 0 && <option value="">Nenhuma lista aberta</option>}

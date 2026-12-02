@@ -172,6 +172,7 @@ export function cardHasUnreadProcess(card: TrelloCard, catalog: ProcessCatalog):
 function matchesDue(card: TrelloCard, due: DueFilter): boolean {
   if (due === 'any') return true;
   if (due === 'open') return Boolean(card.due) && !card.dueComplete;
+  if (due === 'complete') return card.dueComplete;
   return dueBucket(card) === due;
 }
 
@@ -394,7 +395,7 @@ export function groupCards(
 export function activeFilterCount(filters: DashboardFilters): number {
   let count = 0;
   if (filters.search.trim()) count += 1;
-  if (filters.boardId) count += 1;
+  // O quadro é o escopo do painel (preservado ao limpar filtros), não um filtro.
   if (filters.listId) count += 1;
   if (filters.processType) count += 1;
   count += filters.labelIds.length;

@@ -142,11 +142,8 @@ export function CardItem({
 
   const toggleComplete = async () => {
     const next = !card.dueComplete;
-    // Ao concluir, grava o momento do clique no prazo do cartão.
-    const patch = next
-      ? { dueComplete: true, due: new Date().toISOString() }
-      : { dueComplete: false, due: null };
-    if (await update(patch)) {
+    // Preserva o prazo original: concluir não deve apagar a data do cartão.
+    if (await update({ dueComplete: next })) {
       showToast(next ? 'Cartão concluído.' : 'Cartão reaberto.', 'success');
     }
   };
@@ -160,7 +157,7 @@ export function CardItem({
         processNumber,
       });
       setConfirmUnlink(false);
-      if (updated.links.includes(processNumber)) onChanged(updated);
+      if (updated.links.length > 0) onChanged(updated);
       else onRemoved(card.id);
       showToast('Cartão desvinculado deste processo.', 'success');
     } catch (cause) {
@@ -656,7 +653,9 @@ export function CardItem({
       {dialog === 'checklist' && (
         <ChecklistDialog card={card} onClose={() => setDialog(null)} onChanged={onChanged} />
       )}
-      {dialog === 'attachments' && <AttachmentsDialog card={card} onClose={() => setDialog(null)} />}
+      {dialog === 'attachments' && (
+        <AttachmentsDialog card={card} onClose={() => setDialog(null)} onChanged={onChanged} />
+      )}
       {dialog === 'share' && <ShareDialog card={card} onClose={() => setDialog(null)} />}
       {confirmUnlink && processNumber && (
         <ConfirmDialog

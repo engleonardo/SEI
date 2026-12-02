@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TrelloCard } from '../core/domain/types';
-import { activeFilterCount, EMPTY_FILTERS, matchesProcess } from './filters';
+import { activeFilterCount, EMPTY_FILTERS, matchesProcess, sanitizeListFilters } from './filters';
 import { formatDue, fromDateInputValue, isOverdue, labelColorHex, toDateInputValue } from './utils';
 
 function card(overrides: Partial<TrelloCard> = {}): TrelloCard {
@@ -80,6 +80,7 @@ describe('list filters', () => {
 
   it('conta filtros ativos', () => {
     expect(activeFilterCount(EMPTY_FILTERS)).toBe(0);
+    expect(activeFilterCount({ ...EMPTY_FILTERS, search: '11111' })).toBe(1);
     expect(
       activeFilterCount({
         ...EMPTY_FILTERS,
@@ -90,6 +91,28 @@ describe('list filters', () => {
         listIds: ['list-1'],
       }),
     ).toBe(6);
+  });
+
+  it('valida filtros carregados de fora e resolve noCard/withCard', () => {
+    expect(sanitizeListFilters({ search: 123 })).toEqual(EMPTY_FILTERS);
+    expect(
+      sanitizeListFilters({
+        search: 'x',
+        noCard: true,
+        withCard: true,
+        due: 'invalido',
+        labelIds: ['a', 2],
+        boardId: 3,
+        listIds: ['b'],
+      }),
+    ).toEqual({
+      ...EMPTY_FILTERS,
+      search: 'x',
+      noCard: true,
+      withCard: false,
+      labelIds: ['a'],
+      listIds: ['b'],
+    });
   });
 });
 

@@ -27,25 +27,33 @@ export default defineUnlistedScript(() => {
   let cleanup: (() => void) | null = null;
   let mode: 'list' | 'content' | null = null;
   let destroyed = false;
+  let booting = false;
 
   const start = (kind: 'process-list' | 'process-content') => {
+    if (destroyed) return;
     cleanup?.();
     cleanup = kind === 'process-list' ? startListManager() : startProcessContent();
     mode = kind === 'process-list' ? 'list' : 'content';
   };
 
   const boot = async () => {
-    if (destroyed) return;
+    if (destroyed || booting) return;
+    booting = true;
     try {
-      const settings = await getSettings();
-      setThemePreference(settings.theme);
-    } catch {
-      // segue com o tema automático
-    }
+      try {
+        const settings = await getSettings();
+        setThemePreference(settings.theme);
+      } catch {
+        // segue com o tema automático
+      }
+      if (destroyed) return;
 
-    const kind = detectPageKind(document, location.href);
-    if (kind === 'process-list') start('process-list');
-    else if (kind === 'process-content') start('process-content');
+      const kind = detectPageKind(document, location.href);
+      if (kind === 'process-list') start('process-list');
+      else if (kind === 'process-content') start('process-content');
+    } finally {
+      booting = false;
+    }
   };
 
   const restartIfNeeded = () => {

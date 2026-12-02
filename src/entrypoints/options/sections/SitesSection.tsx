@@ -51,7 +51,7 @@ export function SitesSection({
       .then((tab) => {
         if (!active || !tab?.url) return;
         const origin = normalizeOrigin(tab.url);
-        if (origin) setOriginInput(origin);
+        if (origin) setOriginInput((previous) => previous || origin);
       })
       .catch(() => undefined);
     return () => {
@@ -119,7 +119,7 @@ export function SitesSection({
   const activateSei = async () => {
     setBusy(true);
     try {
-      const granted = (await hasBroadSiteAccess()) || (await requestBroadSiteAccess());
+      const granted = (await requestBroadSiteAccess()) || (await hasBroadSiteAccess());
       setBroadGranted(granted);
       if (!granted) {
         notify({ kind: 'error', text: 'Permissão para ativar os sites do SEI não concedida.' });

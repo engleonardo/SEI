@@ -210,7 +210,7 @@ export function DescriptionEditor({
       </div>
 
       {linkOpen && (
-        <div className="sf-editor__link">
+        <div className="sf-editor__link" data-escape-local>
           <input
             className="sf-editor__link-input"
             value={linkUrl}
@@ -257,9 +257,9 @@ export function DescriptionEditor({
         }}
         onBlur={emit}
         onPaste={(event) => {
-          event.preventDefault();
           const text = event.clipboardData.getData('text/plain');
           if (!text) return;
+          event.preventDefault();
           document.execCommand('insertHTML', false, plainTextToEditorHtml(text));
           emit();
         }}

@@ -64,6 +64,7 @@ export function FilterDialog({
 
   const clear = () =>
     onChange({
+      search: '',
       noCard: false,
       withCard: false,
       due: 'any',

@@ -249,8 +249,17 @@ function KanbanColumn({
         ) : (
           <span
             className="sdo-kanban-column__title"
+            role={onRenameList ? 'button' : undefined}
+            tabIndex={onRenameList ? 0 : undefined}
             onDoubleClick={() => {
               if (!onRenameList) return;
+              cancelTitleRef.current = false;
+              setTitleDraft(group.title);
+              setEditingTitle(true);
+            }}
+            onKeyDown={(event) => {
+              if (!onRenameList || (event.key !== 'Enter' && event.key !== 'F2')) return;
+              event.preventDefault();
               cancelTitleRef.current = false;
               setTitleDraft(group.title);
               setEditingTitle(true);

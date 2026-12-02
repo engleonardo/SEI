@@ -5,6 +5,7 @@ import { gfm } from 'turndown-plugin-gfm';
 
 const ALLOWED_TAGS = [
   'p',
+  'div',
   'br',
   'strong',
   'b',

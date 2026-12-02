@@ -43,9 +43,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
   // JSDOM e alguns navegadores antigos não preenchem isContentEditable.
   if (target.closest('[contenteditable="true"], [contenteditable=""]')) return true;
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
-  if (target instanceof HTMLInputElement) {
-    return !['button', 'checkbox', 'radio', 'submit', 'reset', 'file'].includes(target.type);
-  }
+  if (target instanceof HTMLInputElement) return true;
   return false;
 }
 

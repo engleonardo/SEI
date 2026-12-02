@@ -15,6 +15,38 @@ export interface ModalProps {
   closeOnBackdrop?: boolean;
 }
 
+const modalStack: symbol[] = [];
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([type="hidden"]):not([disabled])',
+  'textarea:not([disabled])',
+  'select:not([disabled])',
+  '[contenteditable="true"]',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+function deepActiveElement(): HTMLElement | null {
+  let element = document.activeElement as HTMLElement | null;
+  while (element?.shadowRoot?.activeElement) {
+    element = element.shadowRoot.activeElement as HTMLElement;
+  }
+  return element;
+}
+
+function focusableIn(modal: HTMLElement | null): HTMLElement[] {
+  if (!modal) return [];
+  return Array.from(modal.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter((element) => {
+    if (element.hidden || element.getAttribute('aria-hidden') === 'true') return false;
+    return element.offsetParent !== null || element === document.activeElement;
+  });
+}
+
+function wantsLocalEscape(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('[data-escape-local]'));
+}
+
 export function Modal({
   title,
   subtitle,
@@ -36,23 +68,50 @@ export function Modal({
   }, [onClose]);
 
   useEffect(() => {
-    previousFocus.current = document.activeElement as HTMLElement | null;
+    const stackId = Symbol('modal');
+    modalStack.push(stackId);
+    previousFocus.current = deepActiveElement();
     const modal = modalRef.current;
-    const focusable = modal?.querySelector<HTMLElement>(
-      '[data-autofocus], input:not([type="hidden"]), textarea, select, button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])',
+
+    const preferred = modal?.querySelector<HTMLElement>('[data-autofocus]');
+    const bodyFocusable = modal?.querySelector<HTMLElement>(
+      `.sf-modal__body ${FOCUSABLE_SELECTOR.split(',').join(', .sf-modal__body ')}`,
     );
-    focusable?.focus();
+    const footerFocusable = modal?.querySelector<HTMLElement>(
+      `.sf-modal__footer ${FOCUSABLE_SELECTOR.split(',').join(', .sf-modal__footer ')}`,
+    );
+    (preferred ?? bodyFocusable ?? footerFocusable ?? focusableIn(modal)[0])?.focus();
+
+    const isTop = () => modalStack[modalStack.length - 1] === stackId;
 
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!isTop()) return;
       if (event.key === 'Escape') {
+        if (wantsLocalEscape(event.target)) return;
         event.preventDefault();
         event.stopPropagation();
         onCloseRef.current();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = focusableIn(modalRef.current);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = deepActiveElement();
+      if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first?.focus();
+      } else if (event.shiftKey && (active === first || !modalRef.current?.contains(active))) {
+        event.preventDefault();
+        last?.focus();
       }
     };
     document.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('keydown', onKeyDown, true);
+      const index = modalStack.indexOf(stackId);
+      if (index >= 0) modalStack.splice(index, 1);
       previousFocus.current?.focus?.();
     };
   }, []);

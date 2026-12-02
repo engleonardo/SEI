@@ -73,7 +73,7 @@ export function PreferencesSection({
           <select
             id="sfo-theme"
             className="sfo-select"
-            value={theme === 'dark' ? 'dark' : 'light'}
+            value={theme}
             onChange={(event) => {
               const next = event.target.value as ThemePreference;
               setTheme(next);
@@ -92,6 +92,7 @@ export function PreferencesSection({
           >
             <option value="light">Claro (padrão)</option>
             <option value="dark">Escuro</option>
+            <option value="auto">Automático (sistema)</option>
           </select>
           <span className="sfo-hint">
             Aplicado ao painel, a estas opções e aos painéis dentro do SEI, sem alterar o SEI.
