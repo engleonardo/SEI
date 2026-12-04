@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
 import { loadTrelloCredentials } from '../auth/credentials';
+import { defaultRules, type Rule } from '../domain/rules';
 import type { Settings } from '../domain/types';
 import { getRules, saveRules } from '../storage/rules';
 import {
@@ -266,11 +267,28 @@ async function localSnapshot(): Promise<RemoteConfig> {
   return { v: 1, updatedAt: Date.now(), rules, settings: destination, templates };
 }
 
+function ruleSignature(rule: Record<string, unknown>): string {
+  return JSON.stringify({
+    id: rule.id,
+    name: rule.name,
+    enabled: rule.enabled,
+    boardId: rule.boardId,
+    trigger: rule.trigger,
+    actions: rule.actions,
+    requiresSeiLink: rule.requiresSeiLink !== false,
+  });
+}
+
 function isDefaultSeed(rules: RemoteConfig['rules']): boolean {
   if (!Array.isArray(rules) || rules.length === 0) return false;
+  const defaults = new Map(
+    defaultRules().map((rule) => [rule.id, ruleSignature(rule as unknown as Record<string, unknown>)]),
+  );
+  if (rules.length !== defaults.size) return false;
   return rules.every((rule) => {
-    const id = (rule as Record<string, unknown> | null)?.id;
-    return typeof id === 'string' && id.startsWith('rule_default_');
+    if (!rule || typeof rule !== 'object') return false;
+    const item = rule as Record<string, unknown>;
+    return defaults.get(String(item.id)) === ruleSignature(item);
   });
 }
 
@@ -338,10 +356,99 @@ function isMeaningful(config: RemoteConfig): boolean {
   return Boolean(settings.defaultBoardId && settings.defaultListId);
 }
 
+function nonEmptySettings(settings: Partial<Settings> | undefined): Partial<Settings> {
+  const result: Partial<Settings> = {};
+  const target = result as Record<string, string>;
+  for (const key of DESTINATION_KEYS) {
+    const value = settings?.[key];
+    if (typeof value === 'string' && value) target[key] = value;
+  }
+  return result;
+}
+
+/**
+ * Evita que um navegador novo (meta 0) empurre as regras padrão/sem modelos
+ * por cima da configuração real. Na primeira gravação, regras e modelos vêm do
+ * remoto; o destino local que o usuário acabou de salvar continua vencendo.
+ */
+async function mergeSnapshotForPush(client: TrelloClient): Promise<RemoteConfig> {
+  const meta = await readMeta();
+  const remote = await readRemote(client);
+  if (remote) {
+    await repairMissingRules(remote.config);
+    await repairMissingTemplates(remote.config);
+  }
+  const snapshot = await localSnapshot();
+  if (meta.updatedAt !== 0 || !remote) return snapshot;
+
+  const localRules = snapshot.rules;
+  const remoteRules = remote.config.rules;
+  const localRulesAreSeed =
+    !Array.isArray(localRules) || localRules.length === 0 || isDefaultSeed(localRules);
+  const useRemoteRules =
+    localRulesAreSeed && Array.isArray(remoteRules) && remoteRules.length > 0;
+
+  const localTemplates = Array.isArray(snapshot.templates) ? snapshot.templates : [];
+  const remoteTemplates = Array.isArray(remote.config.templates)
+    ? remote.config.templates
+    : [];
+  const useRemoteTemplates = localTemplates.length === 0 && remoteTemplates.length > 0;
+
+  const merged: RemoteConfig = {
+    v: 1,
+    updatedAt: Date.now(),
+    rules: useRemoteRules ? remoteRules : snapshot.rules,
+    settings: { ...remote.config.settings, ...nonEmptySettings(snapshot.settings) },
+    templates: useRemoteTemplates ? remoteTemplates : snapshot.templates,
+  };
+
+  if (useRemoteRules) await saveRules(remoteRules as Rule[]);
+  if (useRemoteTemplates) await replaceChecklistTemplates(remoteTemplates);
+  if (useRemoteRules || useRemoteTemplates) await markSyncChanged();
+  return merged;
+}
+
+/**
+ * Repara navegadores que já sincronizaram antes de os modelos chegarem ao
+ * remoto: se uma regra aponta para um modelo e a lista local está vazia,
+ * recupera os modelos do quadro de configuração.
+ */
+async function repairMissingTemplates(config: RemoteConfig): Promise<void> {
+  const remoteTemplates = Array.isArray(config.templates) ? config.templates : [];
+  if (remoteTemplates.length === 0) return;
+  const local = await listChecklistTemplates();
+  if (local.length > 0) return;
+  const rules = await getRules();
+  const referencesTemplate = rules.some((rule) =>
+    rule.actions.some(
+      (action) =>
+        action.type === 'applyChecklist' && Boolean(action.templateId || action.templateName),
+    ),
+  );
+  if (!referencesTemplate) return;
+  await replaceChecklistTemplates(remoteTemplates);
+  await markSyncChanged();
+}
+
+/**
+ * Repara o caso em que o navegador já tinha marcado um sync, mas as regras
+ * locais ainda são só o seed padrão (primeiro push antes do pull). Não mexe
+ * quando o usuário realmente apagou todas as regras: nesse caso o storage
+ * guarda um array vazio, que não é reconhecido como seed.
+ */
+async function repairMissingRules(config: RemoteConfig): Promise<void> {
+  const remoteRules = config.rules;
+  if (!Array.isArray(remoteRules) || remoteRules.length === 0) return;
+  const local = await getRules();
+  if (!isDefaultSeed(local)) return;
+  await saveRules(remoteRules as Rule[]);
+  await markSyncChanged();
+}
+
 async function applyRemote(config: RemoteConfig): Promise<void> {
   // Configuração remota sem `rules` (versão antiga/parcial) preserva as regras
   // locais, assim como já acontece com os modelos.
-  if (Array.isArray(config.rules)) await saveRules(config.rules);
+  if (Array.isArray(config.rules)) await saveRules(config.rules as Rule[]);
   // Configuração antiga (1.8.0) não tem modelos; nesse caso preserva os locais.
   if (Array.isArray(config.templates)) {
     await replaceChecklistTemplates(config.templates);
@@ -354,8 +461,11 @@ async function applyRemote(config: RemoteConfig): Promise<void> {
   if (Object.keys(patch).length > 0) await saveSettings(patch);
 }
 
-async function pushConfig(client: TrelloClient): Promise<SyncResult> {
-  const snapshot = await localSnapshot();
+async function pushConfig(
+  client: TrelloClient,
+  mergeRemote = false,
+): Promise<SyncResult> {
+  const snapshot = mergeRemote ? await mergeSnapshotForPush(client) : await localSnapshot();
   const info = await writeRemote(client, snapshot);
   await writeMeta({
     ...info,
@@ -387,7 +497,7 @@ export function pushConfigNow(): Promise<SyncResult> {
       return { pulled: false, pushed: false, skipped: true, updatedAt: meta.updatedAt };
     }
     const client = new TrelloClient(loadTrelloCredentials);
-    return pushConfig(client);
+    return pushConfig(client, true);
   });
 }
 
@@ -405,19 +515,24 @@ async function runSync(options: { force?: boolean } = {}): Promise<SyncResult> {
 
   const client = new TrelloClient(loadTrelloCredentials);
   if (pendingPush) {
-    // Mudança local ainda não enviada: envia antes de qualquer pull.
-    return pushConfig(client);
+    // Mudança local ainda não enviada: envia antes de qualquer pull, mas sem
+    // apagar regras/modelos que só existem no remoto (primeiro sync).
+    return pushConfig(client, true);
   }
 
   const meta = await readMeta();
   const dirty = await readDirty();
   const now = Date.now();
-  if (dirty) return pushConfig(client);
+  if (dirty) return pushConfig(client, true);
   if (!options.force && meta.lastAttemptAt && now - meta.lastAttemptAt < MIN_INTERVAL_MS) {
     return { pulled: false, pushed: false, skipped: true, updatedAt: meta.updatedAt };
   }
 
   const remote = await readRemote(client);
+  if (remote) {
+    await repairMissingRules(remote.config);
+    await repairMissingTemplates(remote.config);
+  }
 
   if (!remote) {
     const snapshot = await localSnapshot();
@@ -444,7 +559,7 @@ async function runSync(options: { force?: boolean } = {}): Promise<SyncResult> {
   }
 
   if (meta.updatedAt > config.updatedAt) {
-    return pushConfig(client);
+    return pushConfig(client, true);
   }
 
   await writeMeta({ boardId, listId, updatedAt: config.updatedAt, lastAttemptAt: now });

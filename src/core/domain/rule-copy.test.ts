@@ -29,7 +29,12 @@ describe('cópia de regras entre quadros', () => {
     const result = copyRulesToBoard(
       [
         rule({
-          trigger: { type: 'enterList', listId: 'origem-a', labelIds: ['label-urgente'] },
+          trigger: {
+            type: 'enterList',
+            listId: 'origem-a',
+            labelIds: ['label-urgente'],
+            excludeLabelIds: ['label-sem-nome'],
+          },
           actions: [
             { type: 'moveToList', listId: 'origem-b' },
             { type: 'addLabel', labelId: 'label-urgente', labelName: 'Urgente' },
@@ -42,7 +47,10 @@ describe('cópia de regras entre quadros', () => {
           { id: 'destino-a', name: '  a FAZER ' },
           { id: 'destino-b', name: 'Concluído' },
         ],
-        labels: [{ id: 'destino-urgente', name: 'urgente', color: 'blue' }],
+        labels: [
+          { id: 'destino-urgente', name: 'urgente', color: 'blue' },
+          { id: 'destino-azul', name: '', color: 'sky' },
+        ],
       },
       'destino',
     );
@@ -55,6 +63,7 @@ describe('cópia de regras entre quadros', () => {
     expect(copied?.enabled).toBe(true);
     expect(copied?.trigger.listId).toBe('destino-a');
     expect(copied?.trigger.labelIds).toEqual(['destino-urgente']);
+    expect(copied?.trigger.excludeLabelIds).toEqual(['destino-azul']);
     expect(copied?.actions[0]).toMatchObject({ type: 'moveToList', listId: 'destino-b' });
     expect(copied?.actions[1]).toMatchObject({
       type: 'addLabel',

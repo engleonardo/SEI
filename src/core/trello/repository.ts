@@ -24,6 +24,7 @@ import {
   type CardSnapshot,
 } from '../storage/sync';
 import {
+  applyRuleText,
   renderRuleComment,
   ruleAppliesNow,
   ruleDate,
@@ -41,6 +42,7 @@ import {
   type RuleRunDate,
   type RuleRunLabel,
   type RuleRunMove,
+  type RuleRunText,
 } from '../domain/rules';
 import { dropLastRuleRun, getLastRuleRun, pushRuleRun } from '../storage/rule-runs';
 import { recordRuleApplications } from '../storage/rule-stats';
@@ -850,16 +852,19 @@ export class TrelloRepository {
       }
     }
     const moveToTop = rule.actions.some((action) => action.type === 'moveToTop');
+    const moveToBottom = rule.actions.some((action) => action.type === 'moveToBottom');
     const adds = rule.actions.filter((action) => action.type === 'addLabel' && Boolean(action.labelId));
     const removes = rule.actions.filter((action) => action.type === 'removeLabel' && Boolean(action.labelId));
     const startAction = rule.actions.find((action) => action.type === 'setStartDate');
     const dueAction = rule.actions.find((action) => action.type === 'setDueDate');
     const clearDates = rule.actions.some((action) => action.type === 'clearDates');
+    const descriptionAction = rule.actions.find((action) => action.type === 'setDescription');
+    const nameAction = rule.actions.find((action) => action.type === 'setCardName');
     const comments = rule.actions.filter(
       (action) => action.type === 'addComment' && Boolean(action.text?.trim()),
     );
     const checklistActions = rule.actions.filter(
-      (action) => action.type === 'applyChecklist' && Boolean(action.templateId),
+      (action) => action.type === 'applyChecklist' && Boolean(action.templateId || action.templateName),
     );
     const markComplete = rule.actions.some((action) => action.type === 'markComplete');
     const reopen = rule.actions.some((action) => action.type === 'reopenCard');
@@ -881,14 +886,62 @@ export class TrelloRepository {
       actions.push(`Remover etiqueta${action.labelName ? ` "${action.labelName}"` : ''}`);
     }
 
-    const body: Record<string, string | boolean> = {};
     const shouldMoveList = Boolean(targetListId && targetListId !== card.idList);
-    if (shouldMoveList || moveToTop) {
+    const finalListId = shouldMoveList && targetListId ? targetListId : card.idList;
+    const finalListName =
+      boardLists?.find((list) => list.id === finalListId)?.name ?? card.list?.name ?? '';
+
+    const body: Record<string, string | boolean> = {};
+    if (shouldMoveList || moveToTop || moveToBottom) {
       body.pos = moveToTop ? 'top' : 'bottom';
       if (shouldMoveList && targetListId) body.idList = targetListId;
     }
 
     const now = new Date();
+    const textContext = {
+      processNumber: card.links[0],
+      cardName: card.name,
+      boardName: card.board?.name ?? '',
+      listName: finalListName,
+      ruleName: rule.name,
+      now,
+    };
+
+    if (descriptionAction) {
+      const rendered = renderRuleComment(descriptionAction.text ?? '', textContext);
+      if (rendered) {
+        const mode = descriptionAction.mode ?? 'append';
+        const next = applyRuleText(card.description ?? '', rendered, mode, 'description');
+        if (next !== (card.description ?? '')) {
+          body.desc = renderLinks(next, card.links);
+          touched = true;
+          actions.push(mode === 'replace' ? 'Substituir descrição' : 'Alterar descrição');
+        }
+      }
+    }
+
+    if (nameAction) {
+      const rendered = renderRuleComment(nameAction.text ?? '', textContext);
+      if (rendered) {
+        const mode = nameAction.mode ?? 'append';
+        const next = applyRuleText(card.name, rendered, mode, 'name');
+        if (next !== card.name) {
+          body.name = next;
+          touched = true;
+          actions.push(mode === 'replace' ? 'Substituir nome do cartão' : 'Alterar nome do cartão');
+        }
+      }
+    }
+
+    const dateTarget = (action: typeof startAction, value: string | null | undefined): string | null => {
+      if (!action) return null;
+      if (action.onlyIfEmpty && value) return null;
+      const base = action.fromCurrent && value ? new Date(value) : now;
+      const safeBase = Number.isNaN(base.getTime()) ? now : base;
+      if (ruleDateMatches(value, action.days, safeBase)) return null;
+      return ruleDate(action.days ?? 0, safeBase);
+    };
+
     if (clearDates) {
       if (card.start || card.due) {
         body.start = 'null';
@@ -897,17 +950,25 @@ export class TrelloRepository {
         actions.push('Limpar início e término');
       }
     } else {
-      const startChanged = Boolean(startAction && !ruleDateMatches(card.start, startAction.days, now));
-      const dueChanged = Boolean(dueAction && !ruleDateMatches(card.due, dueAction.days, now));
-      if (startChanged && startAction) {
-        body.start = ruleDate(startAction.days ?? 0, now);
+      const startTarget = dateTarget(startAction, card.start);
+      const dueTarget = dateTarget(dueAction, card.due);
+      if (startTarget) {
+        body.start = startTarget;
         touched = true;
-        actions.push(`Definir início (${ruleDateLabel(startAction.days ?? 0)})`);
+        actions.push(
+          `Definir início (${ruleDateLabel(startAction?.days ?? 0)}${
+            startAction?.fromCurrent ? ', a partir da data atual' : ''
+          })`,
+        );
       }
-      if (dueChanged && dueAction) {
-        body.due = ruleDate(dueAction.days ?? 0, now);
+      if (dueTarget) {
+        body.due = dueTarget;
         touched = true;
-        actions.push(`Definir término (${ruleDateLabel(dueAction.days ?? 0)})`);
+        actions.push(
+          `Definir término (${ruleDateLabel(dueAction?.days ?? 0)}${
+            dueAction?.fromCurrent ? ', a partir da data atual' : ''
+          })`,
+        );
       }
     }
 
@@ -926,25 +987,20 @@ export class TrelloRepository {
       touched = true;
       if (shouldMoveList) {
         const listName = boardLists?.find((list) => list.id === targetListId)?.name ?? 'lista';
-        actions.push(`Mover para a lista "${listName}"${moveToTop ? ' no topo' : ''}`);
+        actions.push(
+          `Mover para a lista "${listName}"${moveToTop ? ' no topo' : moveToBottom ? ' no fim' : ''}`,
+        );
       } else if (moveToTop) {
         actions.push('Mover para o topo');
+      } else if (moveToBottom) {
+        actions.push('Mover para o fim');
       }
     }
 
     const createdComments: Array<{ text: string; actionId?: string }> = [];
     if (comments.length > 0) {
-      const finalListId = shouldMoveList && targetListId ? targetListId : card.idList;
-      const listName = boardLists?.find((list) => list.id === finalListId)?.name ?? card.list?.name ?? '';
       for (const comment of comments) {
-        const text = renderRuleComment(comment.text ?? '', {
-          processNumber: card.links[0],
-          cardName: card.name,
-          boardName: card.board?.name ?? '',
-          listName,
-          ruleName: rule.name,
-          now,
-        });
+        const text = renderRuleComment(comment.text ?? '', textContext);
         if (!text) continue;
         const response = await this.client.post<{ id?: string }>(`/cards/${card.id}/actions/comments`, {
           text,
@@ -979,11 +1035,19 @@ export class TrelloRepository {
         );
       }
       for (const action of checklistActions) {
-        const template = templates.find((item) => item.id === action.templateId);
+        const template =
+          templates.find((item) => item.id === action.templateId) ??
+          (action.templateName
+            ? templates.find(
+                (item) =>
+                  item.name.trim().toLocaleLowerCase('pt-BR') ===
+                  action.templateName?.trim().toLocaleLowerCase('pt-BR'),
+              )
+            : undefined);
         if (!template) {
           throw new TrelloError(
             'validation',
-            'O modelo de checklist desta regra não existe mais. Escolha outro modelo.',
+            `O modelo de checklist${action.templateName ? ` "${action.templateName}"` : ''} desta regra não existe mais. Escolha outro modelo.`,
           );
         }
         const nameKey = template.name.trim().toLocaleLowerCase('pt-BR');
@@ -1060,6 +1124,8 @@ export class TrelloRepository {
     const dates: RuleRunDate[] = [];
     const comments: RuleRunComment[] = [];
     const completes: RuleRunComplete[] = [];
+    const descriptions: RuleRunText[] = [];
+    const names: RuleRunText[] = [];
     const counts = new Map<string, number>();
     const log: RuleLogEntry[] = [];
 
@@ -1080,7 +1146,16 @@ export class TrelloRepository {
 
         applied += 1;
         touched.push(result.card);
-        this.collectRuleRunDiff(card, result.card, moves, labels, dates, completes);
+        this.collectRuleRunDiff(
+          card,
+          result.card,
+          moves,
+          labels,
+          dates,
+          completes,
+          descriptions,
+          names,
+        );
       } catch {
         // Uma falha isolada não interrompe a aplicação nas demais cartões.
         failed += 1;
@@ -1097,7 +1172,9 @@ export class TrelloRepository {
       labels.length > 0 ||
       dates.length > 0 ||
       comments.length > 0 ||
-      completes.length > 0
+      completes.length > 0 ||
+      descriptions.length > 0 ||
+      names.length > 0
     ) {
       await pushRuleRun({
         id: `run_${Date.now().toString(36)}`,
@@ -1109,6 +1186,8 @@ export class TrelloRepository {
         dates,
         comments,
         completes,
+        descriptions,
+        names,
       });
     }
 
@@ -1221,6 +1300,8 @@ export class TrelloRepository {
     labels: RuleRunLabel[],
     dates: RuleRunDate[],
     completes: RuleRunComplete[],
+    descriptions: RuleRunText[],
+    names: RuleRunText[],
   ): void {
     if (after.idList !== before.idList) {
       moves.push({
@@ -1261,6 +1342,24 @@ export class TrelloRepository {
         cardName: before.name,
         previous: before.dueComplete,
         value: after.dueComplete,
+      });
+    }
+
+    if ((before.description ?? '') !== (after.description ?? '')) {
+      descriptions.push({
+        cardId: after.id,
+        cardName: before.name,
+        previous: before.description ?? '',
+        next: after.description ?? '',
+      });
+    }
+
+    if (before.name !== after.name) {
+      names.push({
+        cardId: after.id,
+        cardName: before.name,
+        previous: before.name,
+        next: after.name,
       });
     }
   }
@@ -1338,6 +1437,32 @@ export class TrelloRepository {
         reverted += 1;
       } catch {
         // cartão apagado ou conclusão alterada depois: mantém como está
+      }
+    }
+
+    for (const change of run.descriptions ?? []) {
+      try {
+        const card = await this.getCard(change.cardId, true);
+        if ((card.description ?? '') !== change.next) continue;
+        await this.client.put(`/cards/${card.id}`, {
+          desc: renderLinks(change.previous, card.links),
+        });
+        touched.push(await this.getCard(card.id, true));
+        reverted += 1;
+      } catch {
+        // cartão apagado ou descrição alterada depois: mantém como está
+      }
+    }
+
+    for (const change of run.names ?? []) {
+      try {
+        const card = await this.getCard(change.cardId, true);
+        if (card.name !== change.next) continue;
+        await this.client.put(`/cards/${card.id}`, { name: change.previous });
+        touched.push(await this.getCard(card.id, true));
+        reverted += 1;
+      } catch {
+        // cartão apagado ou nome alterado depois: mantém como está
       }
     }
 

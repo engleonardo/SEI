@@ -902,6 +902,60 @@ describe('TrelloRepository', () => {
     expect(client.delete).toHaveBeenCalledWith('/actions/action-9');
   });
 
+  it('altera descrição e nome e desfaz preservando o vínculo', async () => {
+    mocks.settings = { ...mocks.settings, defaultBoardId: '' };
+    mocks.rules = [
+      {
+        id: 'rule-text',
+        name: 'Atualiza texto',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'seiUpdated' },
+        actions: [
+          { type: 'setDescription', mode: 'append', text: 'Atualizado em {data}.' },
+          { type: 'setCardName', mode: 'prepend', text: '[SEI]' },
+        ],
+      },
+    ];
+
+    const state = { desc: `SEI ${PROCESS}`, name: 'Cartão' };
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
+      if (path === '/boards/board-1/lists') return [{ id: 'list-1', name: 'Lista' }];
+      if (path === '/boards/board-1/cards') {
+        return [rawCard({ id: 'card-1', desc: state.desc, name: state.name, idList: 'list-1' })];
+      }
+      return rawCard({ id: 'card-1', desc: state.desc, name: state.name, idList: 'list-1' });
+    });
+    vi.mocked(client.put).mockImplementation(async (path: string, body?: unknown) => {
+      if (path === '/cards/card-1') {
+        const patch = body as { desc?: string; name?: string } | undefined;
+        if (typeof patch?.desc === 'string') state.desc = patch.desc;
+        if (typeof patch?.name === 'string') state.name = patch.name;
+      }
+      return {};
+    });
+
+    const repo = repository(client);
+    catalogState.catalog = { [PROCESS]: { unread: true } };
+    const result = await repo.applyRuleNow('rule-text');
+
+    expect(result.applied).toBe(1);
+    expect(state.desc).toContain(`SEI ${PROCESS}`);
+    expect(state.desc).toContain('Atualizado em');
+    expect(state.name.startsWith('[SEI] ')).toBe(true);
+    expect(runState.runs[0]).toMatchObject({
+      descriptions: [{ cardId: 'card-1' }],
+      names: [{ cardId: 'card-1' }],
+    });
+
+    await repo.undoLastRuleRun();
+    expect(state.desc).toContain(`SEI ${PROCESS}`);
+    expect(state.desc).not.toContain('Atualizado em');
+    expect(state.name).toBe('Cartão');
+  });
+
   it('aplica regra de novidade do SEI só nos cartões do quadro da regra', async () => {
     mocks.settings = { ...mocks.settings, defaultBoardId: '' };
     mocks.rules = [

@@ -1,24 +1,37 @@
 export type RuleTriggerType = 'created' | 'completed' | 'enterList' | 'enterAnyList' | 'seiUpdated';
 
+/** Condição de prazo avaliada junto com o gatilho. */
+export type RuleDueState = 'any' | 'overdue' | 'today' | 'none' | 'complete';
+
+/** Como o texto é aplicado na descrição ou no nome. */
+export type RuleTextMode = 'append' | 'prepend' | 'replace';
+
 export interface RuleTrigger {
   type: RuleTriggerType;
-  /** Lista do quadro da regra que dispara `enterList` ou filtra `seiUpdated`. */
+  /** Lista do quadro da regra que dispara `enterList` ou filtra os demais gatilhos. */
   listId?: string;
   /** Etiquetas exigidas no cartão para o gatilho. Vazio/ausente = sem condição. */
   labelIds?: string[];
+  /** Etiquetas que o cartão NÃO pode ter. Vazio/ausente = sem exclusão. */
+  excludeLabelIds?: string[];
   /** Como combinar várias etiquetas: qualquer uma (`any`, padrão) ou todas (`all`). */
   labelMode?: 'any' | 'all';
+  /** Condição de prazo combinada com o gatilho. `any`/ausente = sem condição. */
+  dueState?: RuleDueState;
 }
 
 export type RuleActionType =
   | 'moveToList'
   | 'moveToTop'
+  | 'moveToBottom'
   | 'addLabel'
   | 'removeLabel'
   | 'setStartDate'
   | 'setDueDate'
   | 'clearDates'
   | 'addComment'
+  | 'setDescription'
+  | 'setCardName'
   | 'applyChecklist'
   | 'markComplete'
   | 'reopenCard';
@@ -28,18 +41,27 @@ export interface RuleAction {
   listId?: string;
   labelId?: string;
   labelName?: string;
-  /**
-   * Dias somados à data do disparo nas ações `setStartDate` e `setDueDate`.
-   * `0` significa hoje; valores negativos voltam no calendário.
-   */
-  days?: number;
-  /**
-   * Texto do comentário (`addComment`). Aceita os marcadores
-   * `{processo}`, `{cartao}`, `{data}`, `{hora}`, `{lista}`, `{quadro}` e `{regra}`.
-   */
-  text?: string;
   /** Modelo de checklist (`applyChecklist`) salvo no storage local. */
   templateId?: string;
+  /** Nome do modelo, usado para exibir e recuperar por nome se o ID mudar. */
+  templateName?: string;
+  /**
+   * Dias somados à data do disparo (ou à data atual, com `fromCurrent`) nas
+   * ações `setStartDate` e `setDueDate`. `0` significa hoje.
+   */
+  days?: number;
+  /** Soma os dias à data atual do cartão em vez da data do disparo. */
+  fromCurrent?: boolean;
+  /** Só aplica a data se o campo estiver vazio. */
+  onlyIfEmpty?: boolean;
+  /**
+   * Texto do comentário, da descrição (`setDescription`) ou do nome
+   * (`setCardName`). Aceita `{processo}`, `{cartao}`, `{data}`, `{hora}`,
+   * `{lista}`, `{quadro}` e `{regra}`.
+   */
+  text?: string;
+  /** Como aplicar o texto em `setDescription`/`setCardName`. */
+  mode?: RuleTextMode;
 }
 
 export interface Rule {
@@ -69,12 +91,15 @@ export const RULE_TRIGGER_LABELS: Record<RuleTriggerType, string> = {
 export const RULE_ACTION_LABELS: Record<RuleActionType, string> = {
   moveToList: 'Mover para a lista',
   moveToTop: 'Mover para o topo',
+  moveToBottom: 'Mover para o fim',
   addLabel: 'Adicionar etiqueta',
   removeLabel: 'Remover etiqueta',
   setStartDate: 'Definir data de início',
   setDueDate: 'Definir data de término',
   clearDates: 'Limpar início e término',
   addComment: 'Adicionar comentário',
+  setDescription: 'Alterar descrição do cartão',
+  setCardName: 'Alterar nome do cartão',
   applyChecklist: 'Aplicar modelo de checklist',
   markComplete: 'Marcar como concluído',
   reopenCard: 'Reabrir cartão',
@@ -83,6 +108,7 @@ export const RULE_ACTION_LABELS: Record<RuleActionType, string> = {
 /** Ações que não precisam de configuração extra na interface. */
 export const RULE_ACTION_WITHOUT_OPTIONS: ReadonlySet<RuleActionType> = new Set([
   'moveToTop',
+  'moveToBottom',
   'clearDates',
   'markComplete',
   'reopenCard',
@@ -193,12 +219,37 @@ export function ruleIssue(rule: Rule): string | null {
   if (uniqueLists.size > 1) {
     return 'Uma regra não pode mover para duas listas diferentes.';
   }
+  if (
+    rule.actions.some((action) => action.type === 'moveToTop') &&
+    rule.actions.some((action) => action.type === 'moveToBottom')
+  ) {
+    return 'Escolha apenas uma posição: topo ou fim da lista.';
+  }
 
   const labels = rule.actions.filter((action) => action.type === 'addLabel' || action.type === 'removeLabel');
   if (labels.some((action) => !action.labelId)) return 'Escolha a etiqueta da ação.';
 
   if (rule.trigger.type === 'enterList' && !rule.trigger.listId) {
     return 'Escolha a lista que dispara a regra.';
+  }
+
+  for (const type of ['setDescription', 'setCardName'] as const) {
+    const textActions = rule.actions.filter((action) => action.type === type);
+    if (textActions.length > 1) {
+      return type === 'setDescription'
+        ? 'Use apenas uma alteração de descrição por regra.'
+        : 'Use apenas uma alteração de nome por regra.';
+    }
+    for (const action of textActions) {
+      if (!action.text?.trim()) {
+        return type === 'setDescription'
+          ? 'Escreva o texto que será aplicado na descrição.'
+          : 'Escreva o texto que será aplicado no nome do cartão.';
+      }
+      if (action.mode && !['append', 'prepend', 'replace'].includes(action.mode)) {
+        return 'Escolha como o texto deve ser aplicado.';
+      }
+    }
   }
 
   const start = findAction(rule, 'setStartDate');
@@ -218,7 +269,7 @@ export function ruleIssue(rule: Rule): string | null {
   if (comments.some((action) => !action.text?.trim())) return 'Escreva o texto do comentário.';
 
   const checklists = rule.actions.filter((action) => action.type === 'applyChecklist');
-  if (checklists.some((action) => !action.templateId)) {
+  if (checklists.some((action) => !action.templateId && !action.templateName)) {
     return 'Escolha o modelo de checklist da ação.';
   }
 
@@ -280,6 +331,13 @@ export interface RuleRunComplete {
   value: boolean;
 }
 
+export interface RuleRunText {
+  cardId: string;
+  cardName: string;
+  previous: string;
+  next: string;
+}
+
 export interface RuleRun {
   id: string;
   at: number;
@@ -290,6 +348,8 @@ export interface RuleRun {
   dates: RuleRunDate[];
   comments: RuleRunComment[];
   completes: RuleRunComplete[];
+  descriptions: RuleRunText[];
+  names: RuleRunText[];
 }
 
 export function ruleRunCardCount(run: RuleRun): number {
@@ -299,6 +359,8 @@ export function ruleRunCardCount(run: RuleRun): number {
   for (const date of run.dates ?? []) ids.add(date.cardId);
   for (const comment of run.comments ?? []) ids.add(comment.cardId);
   for (const complete of run.completes ?? []) ids.add(complete.cardId);
+  for (const description of run.descriptions ?? []) ids.add(description.cardId);
+  for (const name of run.names ?? []) ids.add(name.cardId);
   return ids.size;
 }
 
@@ -309,7 +371,9 @@ export function ruleRunChangeCount(run: RuleRun): number {
     (run.labels?.length ?? 0) +
     (run.dates?.length ?? 0) +
     (run.comments?.length ?? 0) +
-    (run.completes?.length ?? 0)
+    (run.completes?.length ?? 0) +
+    (run.descriptions?.length ?? 0) +
+    (run.names?.length ?? 0)
   );
 }
 
@@ -319,40 +383,86 @@ function triggerLabelIds(rule: Rule): string[] {
     : [];
 }
 
-/** Condição de etiqueta do gatilho: vazia = passa; senão qualquer/todas. */
+function triggerExcludeLabelIds(rule: Rule): string[] {
+  return Array.isArray(rule.trigger.excludeLabelIds)
+    ? rule.trigger.excludeLabelIds.filter(
+        (id): id is string => typeof id === 'string' && Boolean(id),
+      )
+    : [];
+}
+
+/** Condição de etiqueta do gatilho: inclusão (qualquer/todas) + exclusão. */
 export function ruleLabelMatches(
   rule: Rule,
   card: { labels?: Array<{ id: string }> },
 ): boolean {
+  const cardLabels = new Set((card.labels ?? []).map((label) => label.id));
+  const excluded = triggerExcludeLabelIds(rule);
+  if (excluded.some((id) => cardLabels.has(id))) return false;
+
   const ids = triggerLabelIds(rule);
   if (ids.length === 0) return true;
-  const cardLabels = new Set((card.labels ?? []).map((label) => label.id));
   if (rule.trigger.labelMode === 'all') {
     return ids.every((id) => cardLabels.has(id));
   }
   return ids.some((id) => cardLabels.has(id));
 }
 
+function startOfLocalDay(value: Date): number {
+  return new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime();
+}
+
+/** Condição de prazo do gatilho (`any`/ausente = passa). */
+export function ruleDueMatches(
+  rule: Rule,
+  card: { due?: string | null; dueComplete?: boolean },
+  now = new Date(),
+): boolean {
+  const state = rule.trigger.dueState ?? 'any';
+  if (state === 'any') return true;
+  if (state === 'complete') return Boolean(card.dueComplete);
+  if (state === 'none') return !card.due;
+  if (!card.due) return false;
+  if (card.dueComplete) return false;
+  const due = new Date(card.due);
+  if (Number.isNaN(due.getTime())) return false;
+  if (state === 'overdue') return startOfLocalDay(due) < startOfLocalDay(now);
+  if (state === 'today') return startOfLocalDay(due) === startOfLocalDay(now);
+  return true;
+}
+
 export function ruleMatches(
   rule: Rule,
   event: RuleEvent,
-  card: { idBoard: string; idList: string; links: string[]; labels?: Array<{ id: string }> },
+  card: {
+    idBoard: string;
+    idList: string;
+    links: string[];
+    labels?: Array<{ id: string }>;
+    due?: string | null;
+    dueComplete?: boolean;
+  },
 ): boolean {
   if (!rule.enabled) return false;
   if (rule.requiresSeiLink !== false && card.links.length === 0) return false;
   if (!rule.boardId || card.idBoard !== rule.boardId) return false;
   if (ruleIssue(rule)) return false;
   if (!ruleLabelMatches(rule, card)) return false;
+  if (!ruleDueMatches(rule, card)) return false;
 
   switch (rule.trigger.type) {
     case 'created':
-      return event.kind === 'created';
+      return event.kind === 'created' && (!rule.trigger.listId || card.idList === rule.trigger.listId);
     case 'completed':
-      return event.kind === 'completed';
+      return event.kind === 'completed' && (!rule.trigger.listId || card.idList === rule.trigger.listId);
     case 'enterList':
       return (event.kind === 'moved' || event.kind === 'created') && event.toListId === rule.trigger.listId;
     case 'enterAnyList':
-      return (event.kind === 'moved' || event.kind === 'created') && Boolean(event.toListId);
+      return (
+        (event.kind === 'moved' || event.kind === 'created') &&
+        Boolean(event.toListId) &&
+        (!rule.trigger.listId || event.toListId === rule.trigger.listId)
+      );
     case 'seiUpdated':
       if (event.kind !== 'seiUpdated') return false;
       return rule.trigger.listId ? card.idList === rule.trigger.listId : true;
@@ -421,16 +531,57 @@ export function renderRuleComment(text: string, context: RuleCommentContext = {}
 export interface RuleCardState {
   idList: string;
   labels: Array<{ id: string }>;
+  name?: string;
+  description?: string;
   start?: string | null;
   due?: string | null;
   dueComplete?: boolean;
 }
 
 /**
- * Verifica se a regra ainda mudaria algo no cartão. Usado para ignorar, no
- * "Aplicar agora", cartões que já estão com a regra aplicada.
+ * Aplica um texto na descrição ou no nome, preservando o conteúdo atual.
+ * Usado na execução e na prévia do "Aplicar agora".
  */
-export function ruleWouldChange(rule: Rule, card: RuleCardState): boolean {
+export function applyRuleText(
+  current: string,
+  text: string,
+  mode: RuleTextMode = 'append',
+  kind: 'description' | 'name' = 'description',
+): string {
+  const value = text.trim();
+  if (!value) return current;
+  if (mode === 'replace') return value;
+
+  if (kind === 'name') {
+    if (mode === 'prepend') {
+      if (current.startsWith(value)) return current;
+      return current.trim() ? `${value} ${current}` : value;
+    }
+    if (current.endsWith(value)) return current;
+    return current.trim() ? `${current} ${value}` : value;
+  }
+
+  if (mode === 'append') {
+    if (current.trimEnd().endsWith(value)) return current;
+    return current.trim() ? `${current.trimEnd()}\n\n${value}` : value;
+  }
+  if (current.trimStart().startsWith(value)) return current;
+  return current.trim() ? `${value}\n\n${current.trimStart()}` : value;
+}
+
+function dateTargetMatches(
+  value: string | null | undefined,
+  action: RuleAction,
+  now: Date,
+): boolean {
+  if (action.onlyIfEmpty && value) return true;
+  const base = action.fromCurrent && value ? new Date(value) : now;
+  if (Number.isNaN(base.getTime())) return false;
+  return ruleDateMatches(value, action.days, base);
+}
+
+/** Verifica se a regra ainda mudaria algo no cartão. Usado no "Aplicar agora". */
+export function ruleWouldChange(rule: Rule, card: RuleCardState, now = new Date()): boolean {
   for (const action of rule.actions) {
     if (action.type === 'moveToList' && action.listId) {
       if (card.idList !== action.listId) return true;
@@ -445,11 +596,11 @@ export function ruleWouldChange(rule: Rule, card: RuleCardState): boolean {
       continue;
     }
     if (action.type === 'setStartDate') {
-      if (!ruleDateMatches(card.start, action.days)) return true;
+      if (!dateTargetMatches(card.start, action, now)) return true;
       continue;
     }
     if (action.type === 'setDueDate') {
-      if (!ruleDateMatches(card.due, action.days)) return true;
+      if (!dateTargetMatches(card.due, action, now)) return true;
       continue;
     }
     if (action.type === 'clearDates') {
@@ -459,6 +610,20 @@ export function ruleWouldChange(rule: Rule, card: RuleCardState): boolean {
     if (action.type === 'addComment') {
       // Comentários são cumulativos: sempre há o que registrar.
       return true;
+    }
+    if (action.type === 'setDescription') {
+      const text = action.text ?? '';
+      if (applyRuleText(card.description ?? '', text, action.mode, 'description') !== (card.description ?? '')) {
+        return true;
+      }
+      continue;
+    }
+    if (action.type === 'setCardName') {
+      const text = action.text ?? '';
+      if (applyRuleText(card.name ?? '', text, action.mode, 'name') !== (card.name ?? '')) {
+        return true;
+      }
+      continue;
     }
     if (action.type === 'applyChecklist') {
       // A execução ignora modelos já aplicados (mesmo nome de checklist).
@@ -472,8 +637,8 @@ export function ruleWouldChange(rule: Rule, card: RuleCardState): boolean {
       if (card.dueComplete) return true;
       continue;
     }
-    if (action.type === 'moveToTop') {
-      // A posição não vem no cartão; mover para o topo sempre conta como ação.
+    if (action.type === 'moveToTop' || action.type === 'moveToBottom') {
+      // A posição não vem no cartão; mover sempre conta como ação.
       return true;
     }
   }
@@ -490,6 +655,7 @@ export function ruleAppliesNow(
   card: {
     idBoard: string;
     idList: string;
+    due?: string | null;
     dueComplete: boolean;
     links: string[];
     labels?: Array<{ id: string }>;
@@ -500,16 +666,17 @@ export function ruleAppliesNow(
   if (!rule.boardId || card.idBoard !== rule.boardId) return false;
   if (ruleIssue(rule)) return false;
   if (!ruleLabelMatches(rule, card)) return false;
+  if (!ruleDueMatches(rule, card)) return false;
 
   switch (rule.trigger.type) {
     case 'created':
       return false;
     case 'completed':
-      return card.dueComplete;
+      return card.dueComplete && (!rule.trigger.listId || card.idList === rule.trigger.listId);
     case 'enterList':
       return card.idList === rule.trigger.listId;
     case 'enterAnyList':
-      return true;
+      return !rule.trigger.listId || card.idList === rule.trigger.listId;
     case 'seiUpdated':
       if (!options.seiUnread) return false;
       return rule.trigger.listId ? card.idList === rule.trigger.listId : true;

@@ -186,4 +186,91 @@ describe('sincronização de configurações', () => {
     const rules = await getRules();
     expect(rules.some((rule) => rule.id === 'rule-local')).toBe(true);
   });
+
+  it('não apaga modelos e regras do remoto no primeiro push de um navegador novo', async () => {
+    trello.boards.push({ id: 'board-1', name: CONFIG_BOARD_NAME });
+    trello.lists.push({ id: 'list-config', name: 'config', boardId: 'board-1' });
+    trello.cards.push({
+      id: 'card-1',
+      name: 'config:0',
+      desc: JSON.stringify({
+        v: 1,
+        updatedAt: Date.now() - 10_000,
+        rules: [
+          {
+            id: 'rule-remote',
+            name: 'Regra da conta',
+            enabled: true,
+            boardId: 'board-x',
+            trigger: { type: 'completed' },
+            actions: [{ type: 'moveToTop' }],
+          },
+        ],
+        settings: {
+          defaultBoardId: 'board-remoto',
+          defaultListId: 'list-remota',
+          defaultBoardName: 'Quadro remoto',
+          defaultListName: 'Lista remota',
+        },
+        templates: [{ id: 'tpl-1', name: 'Análise', items: ['Ler os autos'], updatedAt: 1 }],
+      }),
+      idList: 'list-config',
+      boardId: 'board-1',
+    });
+
+    // Navegador novo: storage local vazio, mas o usuário já escolheu um destino.
+    await browser.storage.local.clear();
+    await saveSettings({
+      defaultBoardId: 'board-local',
+      defaultBoardName: 'Quadro local',
+      defaultListId: 'list-local',
+      defaultListName: 'Lista local',
+    });
+
+    await pushConfigNow();
+
+    const remote = JSON.parse(trello.cards.map((card) => card.desc).join('')) as {
+      rules: Array<{ id: string }>;
+      templates: Array<{ id: string }>;
+      settings: { defaultBoardId?: string };
+    };
+    expect(remote.rules.some((rule) => rule.id === 'rule-remote')).toBe(true);
+    expect(remote.templates.some((template) => template.id === 'tpl-1')).toBe(true);
+    expect(remote.settings.defaultBoardId).toBe('board-local');
+
+    expect((await listChecklistTemplates()).some((template) => template.id === 'tpl-1')).toBe(true);
+    expect((await getRules()).some((rule) => rule.id === 'rule-remote')).toBe(true);
+  });
+
+  it('recupera modelos ausentes quando a regra já aponta para eles', async () => {
+    await saveRules([
+      {
+        id: 'rule-checklist',
+        name: 'Aplica checklist',
+        enabled: true,
+        boardId: 'board-x',
+        trigger: { type: 'completed' },
+        actions: [{ type: 'applyChecklist', templateId: 'tpl-1', templateName: 'Análise' }],
+      },
+    ]);
+    trello.boards.push({ id: 'board-1', name: CONFIG_BOARD_NAME });
+    trello.lists.push({ id: 'list-config', name: 'config', boardId: 'board-1' });
+    trello.cards.push({
+      id: 'card-1',
+      name: 'config:0',
+      desc: JSON.stringify({
+        v: 1,
+        updatedAt: 0,
+        rules: [],
+        settings: {},
+        templates: [{ id: 'tpl-1', name: 'Análise', items: ['Ler os autos'], updatedAt: 1 }],
+      }),
+      idList: 'list-config',
+      boardId: 'board-1',
+    });
+
+    await syncConfig({ force: true });
+
+    expect((await listChecklistTemplates()).some((template) => template.id === 'tpl-1')).toBe(true);
+  });
 });

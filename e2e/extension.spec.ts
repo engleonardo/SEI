@@ -83,6 +83,12 @@ test('extensão carrega, injeta no SEI e abre opções/dashboard', async () => {
     await expect(optionsLogo).toBeVisible();
     expect(await optionsLogo.evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
+    await options.getByRole('button', { name: 'Regras', exact: true }).click();
+    await expect(
+      options.getByRole('heading', { level: 2, name: 'Regras automáticas' }),
+    ).toBeVisible();
+    await expect(options.getByText('Com as etiquetas').first()).toBeVisible();
+
     const dashboard = await context.newPage();
     await dashboard.goto(`chrome-extension://${extensionId}/dashboard.html`);
     await expect(dashboard.getByRole('heading', { name: /Painel SEI Flow/ })).toBeVisible();

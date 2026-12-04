@@ -123,6 +123,48 @@ describe('regras', () => {
     ).toBe(true);
   });
 
+  it('exclui etiquetas do gatilho e combina com a condição de prazo', () => {
+    const excluded = rule({
+      trigger: { type: 'completed', excludeLabelIds: ['label-x'] },
+      actions: [{ type: 'moveToTop' }],
+    });
+    expect(
+      ruleMatches(excluded, { kind: 'completed' }, { ...card, labels: [{ id: 'label-x' }] }),
+    ).toBe(false);
+    expect(
+      ruleMatches(excluded, { kind: 'completed' }, { ...card, labels: [{ id: 'label-y' }] }),
+    ).toBe(true);
+
+    const due = rule({
+      trigger: { type: 'completed', dueState: 'overdue' },
+      actions: [{ type: 'moveToTop' }],
+    });
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString();
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
+    expect(
+      ruleMatches(due, { kind: 'completed' }, { ...card, due: yesterday, dueComplete: false }),
+    ).toBe(true);
+    expect(
+      ruleMatches(due, { kind: 'completed' }, { ...card, due: tomorrow, dueComplete: false }),
+    ).toBe(false);
+    expect(
+      ruleMatches(due, { kind: 'completed' }, { ...card, due: yesterday, dueComplete: true }),
+    ).toBe(false);
+  });
+
+  it('aplica a condição de lista aos demais gatilhos', () => {
+    const completed = rule({
+      trigger: { type: 'completed', listId: 'list-2' },
+      actions: [{ type: 'moveToTop' }],
+    });
+    expect(
+      ruleMatches(completed, { kind: 'completed' }, { ...card, idList: 'list-2' }),
+    ).toBe(true);
+    expect(
+      ruleMatches(completed, { kind: 'completed' }, { ...card, idList: 'list-1' }),
+    ).toBe(false);
+  });
+
   it('ignora regra desativada', () => {
     const disabled = rule({ enabled: false, trigger: { type: 'completed' } });
     expect(ruleMatches(disabled, { kind: 'completed' }, card)).toBe(false);
@@ -171,6 +213,30 @@ describe('regras', () => {
 
   it('exige pelo menos uma ação', () => {
     expect(ruleIssue(rule({ actions: [] }))).toMatch(/pelo menos uma ação/);
+  });
+
+  it('valida ações de descrição e nome', () => {
+    expect(ruleIssue(rule({ actions: [{ type: 'setDescription' }] }))).toMatch(/texto.*descrição/);
+    expect(ruleIssue(rule({ actions: [{ type: 'setCardName' }] }))).toMatch(/texto.*nome/);
+    expect(
+      ruleIssue(rule({ actions: [{ type: 'setDescription', text: 'Oi' }] })),
+    ).toBeNull();
+    expect(
+      ruleIssue(
+        rule({
+          actions: [
+            { type: 'setDescription', text: 'A' },
+            { type: 'setDescription', text: 'B' },
+          ],
+        }),
+      ),
+    ).toMatch(/apenas uma alteração de descrição/);
+  });
+
+  it('rejeita topo e fim na mesma regra', () => {
+    expect(
+      ruleIssue(rule({ actions: [{ type: 'moveToTop' }, { type: 'moveToBottom' }] })),
+    ).toMatch(/topo ou fim/);
   });
 
   describe('aplicar agora', () => {
@@ -364,6 +430,49 @@ describe('regras', () => {
       const clear = rule({ actions: [{ type: 'clearDates' }] });
       expect(ruleWouldChange(clear, { idList: 'list-1', labels: [] })).toBe(false);
       expect(ruleWouldChange(clear, { idList: 'list-1', labels: [], due: ruleDate(1) })).toBe(true);
+
+      const description = rule({
+        actions: [{ type: 'setDescription', mode: 'append', text: 'Atualizado' }],
+      });
+      expect(
+        ruleWouldChange(description, {
+          idList: 'list-1',
+          labels: [],
+          description: 'Texto\n\nAtualizado',
+        }),
+      ).toBe(false);
+      expect(
+        ruleWouldChange(description, { idList: 'list-1', labels: [], description: 'Texto' }),
+      ).toBe(true);
+
+      const name = rule({
+        actions: [{ type: 'setCardName', mode: 'prepend', text: '[URGENTE]' }],
+      });
+      expect(
+        ruleWouldChange(name, { idList: 'list-1', labels: [], name: '[URGENTE] Cartão' }),
+      ).toBe(false);
+      expect(
+        ruleWouldChange(name, { idList: 'list-1', labels: [], name: 'Cartão' }),
+      ).toBe(true);
+
+      const onlyIfEmpty = rule({
+        actions: [{ type: 'setDueDate', days: 7, onlyIfEmpty: true }],
+      });
+      expect(
+        ruleWouldChange(onlyIfEmpty, { idList: 'list-1', labels: [], due: ruleDate(3) }),
+      ).toBe(false);
+      expect(
+        ruleWouldChange(onlyIfEmpty, { idList: 'list-1', labels: [], due: null }),
+      ).toBe(true);
+
+      const fromCurrent = rule({
+        actions: [{ type: 'setDueDate', days: 1, fromCurrent: true }],
+      });
+      const currentDue = ruleDate(5);
+      expect(
+        ruleWouldChange(fromCurrent, { idList: 'list-1', labels: [], due: currentDue }),
+      ).toBe(true);
+      expect(ruleWouldChange(fromCurrent, { idList: 'list-1', labels: [], due: null })).toBe(true);
     });
 
     it('conta todas as alterações registradas na execução', () => {
@@ -386,6 +495,8 @@ describe('regras', () => {
         ],
         comments: [{ cardId: 'card-1', cardName: 'A', text: 'Oi', actionId: 'action-1' }],
         completes: [{ cardId: 'card-1', cardName: 'A', previous: false, value: true }],
+        descriptions: [],
+        names: [],
       };
       expect(ruleRunChangeCount(run)).toBe(5);
     });
