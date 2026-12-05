@@ -92,10 +92,12 @@ export function DescriptionEditor({
     // Não reescreve o conteúdo enquanto o usuário está digitando: no Firefox,
     // o blur seguido de novo foco pode chegar antes do estado do React e
     // reposicionar o texto/cursor.
-    const root = element.getRootNode();
-    const active =
-      root instanceof ShadowRoot ? root.activeElement : document.activeElement;
+    let active = document.activeElement as HTMLElement | null;
+    while (active?.shadowRoot?.activeElement) {
+      active = active.shadowRoot.activeElement as HTMLElement;
+    }
     if (active && (active === element || element.contains(active))) return;
+    if (element.matches(':focus') || element.contains(document.activeElement)) return;
     element.innerHTML = markdownToEditorHtml(value);
     lastValue.current = value;
   }, [value]);
@@ -275,6 +277,17 @@ export function DescriptionEditor({
           if ((event.target as HTMLElement).closest('input[type="checkbox"]')) emit();
         }}
         onKeyDown={(event) => {
+          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+            const element = editorRef.current;
+            if (!element) return;
+            event.preventDefault();
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const selection = selectionFor(element);
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+            return;
+          }
           if (event.key === 'Escape') {
             event.preventDefault();
             setLinkOpen(false);

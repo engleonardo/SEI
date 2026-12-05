@@ -334,6 +334,10 @@ test('diálogo de novo cartão permite editar a descrição em etapas', async ({
   await page.keyboard.type(' editada');
 
   await expect(editor).toContainText('Primeira linha editada');
+
+  await page.keyboard.press('Control+A');
+  await page.keyboard.type('Substituída');
+  await expect(editor).toHaveText('Substituída');
 });
 
 test('diálogo de vínculo lista cartões do quadro e permite seleção múltipla', async ({ page }) => {
