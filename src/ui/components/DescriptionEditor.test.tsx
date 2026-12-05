@@ -45,6 +45,19 @@ describe('DescriptionEditor', () => {
     expect(editor.querySelector('strong')?.textContent).toBe('Dois');
   });
 
+  it('não reescreve o conteúdo enquanto o editor está em edição', () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<DescriptionEditor value="abc" onChange={onChange} />);
+    const editor = screen.getByRole('textbox', { name: 'Descrição do cartão' });
+
+    fireEvent.focus(editor);
+    editor.innerHTML = 'abc';
+    fireEvent.input(editor);
+    rerender(<DescriptionEditor value="xyz" onChange={onChange} />);
+
+    expect(editor.textContent).toBe('abc');
+  });
+
   it('marca uma tarefa e emite o Markdown com [x]', () => {
     const onChange = vi.fn();
     render(<DescriptionEditor value={'- [ ] item'} onChange={onChange} />);
