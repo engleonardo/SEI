@@ -7,6 +7,7 @@ import {
   RULE_TRIGGER_LABELS,
   createRule,
   newRuleId,
+  ruleConflicts,
   ruleIssue,
   ruleRunCardCount,
   ruleRunChangeCount,
@@ -28,6 +29,7 @@ import { Icon } from '../../../ui/icons';
 import { ConfirmDialog, Modal } from '../../../ui/components/Modal';
 import { DescriptionEditor } from '../../../ui/components/DescriptionEditor';
 import { LabelMultiSelect } from './rules/LabelMultiSelect';
+import { ChecklistTemplatesManager } from './ChecklistTemplatesManager';
 import { SectionCard, Spinner, StatusPill, type Notice } from './shared';
 
 const UNASSIGNED_BOARD = '__none__';
@@ -66,6 +68,7 @@ export function RulesSection({
   const [importText, setImportText] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
   const [pendingReplace, setPendingReplace] = useState<Rule[] | null>(null);
+  const [draftRuleId, setDraftRuleId] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [copyOpen, setCopyOpen] = useState(false);
   const [copySource, setCopySource] = useState('');
@@ -205,6 +208,21 @@ export function RulesSection({
     });
   }, [loadChecklistTemplates]);
 
+  useEffect(() => {
+    const closeMenus = (event: PointerEvent) => {
+      const target = event.target;
+      document
+        .querySelectorAll<HTMLDetailsElement>('details.sfo-rule__add-condition[open]')
+        .forEach((details) => {
+          if (target instanceof Node && !details.contains(target)) {
+            details.removeAttribute('open');
+          }
+        });
+    };
+    document.addEventListener('pointerdown', closeMenus, true);
+    return () => document.removeEventListener('pointerdown', closeMenus, true);
+  }, []);
+
   const matchesActiveBoard = (rule: Rule) =>
     activeBoardId === UNASSIGNED_BOARD ? !rule.boardId : rule.boardId === activeBoardId;
 
@@ -215,6 +233,8 @@ export function RulesSection({
       ),
     [rules, activeBoardId],
   );
+
+  const conflicts = useMemo(() => ruleConflicts(rules), [rules]);
 
   const syncNow = async () => {
     if (demoMode) {
@@ -400,7 +420,13 @@ export function RulesSection({
   const assignRuleBoard = (rule: Rule, boardId: string) => {
     updateRule(rule.id, {
       boardId,
-      trigger: { ...rule.trigger, listId: undefined, labelIds: undefined, labelMode: undefined },
+      trigger: {
+        ...rule.trigger,
+        listId: undefined,
+        labelIds: undefined,
+        excludeLabelIds: undefined,
+        labelMode: undefined,
+      },
       actions: rule.actions.map((action) => ({
         ...action,
         listId: undefined,
@@ -451,6 +477,7 @@ export function RulesSection({
   };
 
   const removeRule = (ruleId: string) => {
+    if (draftRuleId === ruleId) setDraftRuleId(null);
     persist(
       rules.filter((rule) => rule.id !== ruleId),
       'Regra removida.',
@@ -487,17 +514,15 @@ export function RulesSection({
   };
 
   const addRule = () => {
-    persist(
-      [
-        ...rules,
-        createRule({
-          name: 'Nova regra',
-          enabled: false,
-          boardId: activeBoardId === UNASSIGNED_BOARD ? '' : activeBoardId,
-        }),
-      ],
-      'Regra criada.',
-    );
+    const draft = createRule({
+      name: '',
+      enabled: false,
+      boardId: activeBoardId === UNASSIGNED_BOARD ? '' : activeBoardId,
+      actions: [],
+      trigger: { type: 'completed' },
+    });
+    setDraftRuleId(draft.id);
+    persist([...rules, draft], 'Regra criada. Escolha o gatilho e as ações.');
   };
 
   const openCopy = () => {
@@ -662,6 +687,10 @@ export function RulesSection({
 
   const toggleRule = (rule: Rule) => {
     if (!rule.enabled) {
+      if (draftRuleId === rule.id) {
+        notify({ kind: 'error', text: 'Escolha o gatilho da regra antes de ativar.' });
+        return;
+      }
       const issue = ruleIssue(rule);
       if (issue) {
         notify({ kind: 'error', text: `Antes de ativar: ${issue}` });
@@ -801,6 +830,15 @@ export function RulesSection({
           </span>
           <button
             type="button"
+            className="sfo-btn sfo-btn--sm sfo-btn--primary"
+            onClick={addRule}
+            disabled={loading}
+          >
+            <Icon name="plus" size={13} />
+            Nova regra
+          </button>
+          <button
+            type="button"
             className="sfo-btn sfo-btn--sm"
             onClick={() => void syncNow()}
             disabled={syncing || demoMode}
@@ -829,6 +867,20 @@ export function RulesSection({
             {visibleRules.map((rule, index) => {
               const issue = ruleIssue(rule);
               const stat = stats[rule.id];
+              const isDraft = draftRuleId === rule.id;
+              const includeIds = rule.trigger.labelIds ?? [];
+              const excludeIds = rule.trigger.excludeLabelIds ?? [];
+              const hasIncludeLabels = Array.isArray(rule.trigger.labelIds);
+              const hasExcludeLabels = Array.isArray(rule.trigger.excludeLabelIds);
+              const hasDueCondition = rule.trigger.dueState !== undefined;
+              const hasConditions = hasIncludeLabels || hasExcludeLabels || hasDueCondition;
+              const allLabels = boardLabels(rule.boardId);
+              const includeLabelOptions = allLabels.filter(
+                (label) => includeIds.includes(label.id) || !excludeIds.includes(label.id),
+              );
+              const excludeLabelOptions = allLabels.filter(
+                (label) => excludeIds.includes(label.id) || !includeIds.includes(label.id),
+              );
               return (
                 <article key={rule.id} className={`sfo-rule${rule.enabled ? ' sfo-rule--on' : ''}`}>
                   <header className="sfo-rule__head">
@@ -847,6 +899,7 @@ export function RulesSection({
                       value={rule.name}
                       onChange={(event) => updateRule(rule.id, { name: event.target.value })}
                       aria-label="Nome da regra"
+                      placeholder="Nome da regra"
                     />
                     {rule.enabled ? (
                       <StatusPill tone="success">Ativa</StatusPill>
@@ -939,18 +992,24 @@ export function RulesSection({
                     <span className="sfo-rule__label">Quando</span>
                     <select
                       className="sfo-select"
-                      value={rule.trigger.type}
-                      onChange={(event) =>
+                      value={isDraft ? '' : rule.trigger.type}
+                      onChange={(event) => {
+                        setDraftRuleId(null);
                         updateRule(rule.id, {
                           trigger: {
                             ...rule.trigger,
                             type: event.target.value as RuleTriggerType,
                             listId: undefined,
                           },
-                        })
-                      }
+                        });
+                      }}
                       aria-label="Condição da regra"
                     >
+                      {isDraft && (
+                        <option value="" disabled>
+                          Escolha o gatilho
+                        </option>
+                      )}
                       {(Object.keys(RULE_TRIGGER_LABELS) as RuleTriggerType[]).map((type) => (
                         <option key={type} value={type}>
                           {RULE_TRIGGER_LABELS[type]}
@@ -958,7 +1017,7 @@ export function RulesSection({
                       ))}
                     </select>
 
-                    {rule.trigger.type !== 'enterAnyList' && (
+                    {!isDraft && rule.trigger.type !== 'enterAnyList' && (
                       <select
                         className="sfo-select"
                         value={rule.trigger.listId ?? ''}
@@ -987,101 +1046,235 @@ export function RulesSection({
                     )}
                   </div>
 
-                  <div className="sfo-rule__row">
-                    <span className="sfo-rule__label">Etiquetas</span>
-                    <div className="sfo-rule__conditions">
-                      <div className="sfo-rule__condition">
-                        <span className="sfo-rule__and">E</span>
-                        <LabelMultiSelect
-                          labels={boardLabels(rule.boardId)}
-                          selectedIds={rule.trigger.labelIds ?? []}
-                          onChange={(ids) =>
-                            updateRule(rule.id, {
-                              trigger: {
-                                ...rule.trigger,
-                                labelIds: ids.length > 0 ? ids : undefined,
-                                labelMode: ids.length > 0 ? (rule.trigger.labelMode ?? 'any') : undefined,
-                              },
-                            })
-                          }
-                          onCreate={
-                            rule.boardId
-                              ? (name, color) => createRuleLabel(rule.boardId, name, color)
-                              : undefined
-                          }
-                          disabled={!rule.boardId}
-                          placeholder="Com as etiquetas"
-                          ariaLabel={`Etiquetas exigidas na regra ${rule.name}`}
-                        />
-                        {(rule.trigger.labelIds?.length ?? 0) > 1 && (
+                  {hasConditions && (
+                    <div className="sfo-rule__condition-list">
+                      {hasIncludeLabels && (
+                        <div className="sfo-rule__condition-card">
+                          <div className="sfo-rule__condition-head">
+                            <span className="sfo-rule__and">E</span>
+                            <strong>Com etiquetas</strong>
+                            <button
+                              type="button"
+                              className="sfo-icon-btn"
+                              onClick={() =>
+                                updateRule(rule.id, {
+                                  trigger: {
+                                    ...rule.trigger,
+                                    labelIds: undefined,
+                                    labelMode: undefined,
+                                  },
+                                })
+                              }
+                              aria-label="Remover condição com etiquetas"
+                              title="Remover condição"
+                            >
+                              <Icon name="close" size={12} />
+                            </button>
+                          </div>
+                          <LabelMultiSelect
+                            labels={includeLabelOptions}
+                            selectedIds={includeIds}
+                            onChange={(ids) => {
+                              const excludeNext = (rule.trigger.excludeLabelIds ?? []).filter(
+                                (id) => !ids.includes(id),
+                              );
+                              updateRule(rule.id, {
+                                trigger: {
+                                  ...rule.trigger,
+                                  labelIds: ids,
+                                  labelMode: ids.length > 1 ? (rule.trigger.labelMode ?? 'any') : undefined,
+                                  excludeLabelIds: hasExcludeLabels ? excludeNext : undefined,
+                                },
+                              });
+                            }}
+                            onCreate={
+                              rule.boardId
+                                ? (name, color) => createRuleLabel(rule.boardId, name, color)
+                                : undefined
+                            }
+                            disabled={!rule.boardId}
+                            placeholder="Escolha as etiquetas"
+                            ariaLabel={`Etiquetas exigidas na regra ${rule.name}`}
+                          />
+                          <div className="sfo-rule__label-mode">
+                            <span>O cartão precisa ter</span>
+                            <label>
+                              <input
+                                type="radio"
+                                name={`${rule.id}-label-mode`}
+                                checked={(rule.trigger.labelMode ?? 'any') === 'any'}
+                                onChange={() =>
+                                  updateRule(rule.id, {
+                                    trigger: { ...rule.trigger, labelMode: 'any' },
+                                  })
+                                }
+                              />
+                              qualquer uma destas
+                            </label>
+                            <label>
+                              <input
+                                type="radio"
+                                name={`${rule.id}-label-mode`}
+                                checked={rule.trigger.labelMode === 'all'}
+                                onChange={() =>
+                                  updateRule(rule.id, {
+                                    trigger: { ...rule.trigger, labelMode: 'all' },
+                                  })
+                                }
+                              />
+                              todas estas
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      {hasExcludeLabels && (
+                        <div className="sfo-rule__condition-card">
+                          <div className="sfo-rule__condition-head">
+                            <span className="sfo-rule__and">E</span>
+                            <strong>Sem etiquetas</strong>
+                            <button
+                              type="button"
+                              className="sfo-icon-btn"
+                              onClick={() =>
+                                updateRule(rule.id, {
+                                  trigger: { ...rule.trigger, excludeLabelIds: undefined },
+                                })
+                              }
+                              aria-label="Remover condição sem etiquetas"
+                              title="Remover condição"
+                            >
+                              <Icon name="close" size={12} />
+                            </button>
+                          </div>
+                          <LabelMultiSelect
+                            labels={excludeLabelOptions}
+                            selectedIds={excludeIds}
+                            onChange={(ids) => {
+                              const includeNext = (rule.trigger.labelIds ?? []).filter(
+                                (id) => !ids.includes(id),
+                              );
+                              updateRule(rule.id, {
+                                trigger: {
+                                  ...rule.trigger,
+                                  excludeLabelIds: ids,
+                                  labelIds: hasIncludeLabels ? includeNext : undefined,
+                                  labelMode:
+                                    hasIncludeLabels && includeNext.length > 1
+                                      ? (rule.trigger.labelMode ?? 'any')
+                                      : undefined,
+                                },
+                              });
+                            }}
+                            onCreate={
+                              rule.boardId
+                                ? (name, color) => createRuleLabel(rule.boardId, name, color)
+                                : undefined
+                            }
+                            disabled={!rule.boardId}
+                            placeholder="Escolha as etiquetas proibidas"
+                            ariaLabel={`Etiquetas proibidas na regra ${rule.name}`}
+                          />
+                          <p className="sfo-hint sfo-rule__condition-hint">
+                            O cartão não pode ter nenhuma destas etiquetas.
+                          </p>
+                        </div>
+                      )}
+
+                      {hasDueCondition && (
+                        <div className="sfo-rule__condition-card">
+                          <div className="sfo-rule__condition-head">
+                            <span className="sfo-rule__and">E</span>
+                            <strong>Prazo</strong>
+                            <button
+                              type="button"
+                              className="sfo-icon-btn"
+                              onClick={() =>
+                                updateRule(rule.id, {
+                                  trigger: { ...rule.trigger, dueState: undefined },
+                                })
+                              }
+                              aria-label="Remover condição de prazo"
+                              title="Remover condição"
+                            >
+                              <Icon name="close" size={12} />
+                            </button>
+                          </div>
                           <select
-                            className="sfo-select sfo-rule__label-mode"
-                            value={rule.trigger.labelMode ?? 'any'}
+                            className="sfo-select"
+                            value={rule.trigger.dueState ?? 'any'}
                             onChange={(event) =>
                               updateRule(rule.id, {
                                 trigger: {
                                   ...rule.trigger,
-                                  labelMode: event.target.value === 'all' ? 'all' : 'any',
+                                  dueState: event.target.value as RuleDueState,
                                 },
                               })
                             }
-                            aria-label="Combinação das etiquetas"
-                            title="Como combinar as etiquetas selecionadas"
+                            aria-label="Condição de prazo"
                           >
-                            <option value="any">Qualquer uma</option>
-                            <option value="all">Todas</option>
+                            <option value="any">Escolha a condição de prazo</option>
+                            <option value="overdue">Atrasado</option>
+                            <option value="today">Vence hoje</option>
+                            <option value="none">Sem prazo</option>
+                            <option value="complete">Prazo concluído</option>
                           </select>
-                        )}
-                      </div>
-
-                      <div className="sfo-rule__condition">
-                        <span className="sfo-rule__and">E</span>
-                        <LabelMultiSelect
-                          labels={boardLabels(rule.boardId)}
-                          selectedIds={rule.trigger.excludeLabelIds ?? []}
-                          onChange={(ids) =>
-                            updateRule(rule.id, {
-                              trigger: {
-                                ...rule.trigger,
-                                excludeLabelIds: ids.length > 0 ? ids : undefined,
-                              },
-                            })
-                          }
-                          onCreate={
-                            rule.boardId
-                              ? (name, color) => createRuleLabel(rule.boardId, name, color)
-                              : undefined
-                          }
-                          disabled={!rule.boardId}
-                          placeholder="Sem as etiquetas"
-                          ariaLabel={`Etiquetas proibidas na regra ${rule.name}`}
-                        />
-                      </div>
+                        </div>
+                      )}
                     </div>
-                  </div>
+                  )}
 
-                  <div className="sfo-rule__row">
-                    <span className="sfo-rule__label">E prazo</span>
-                    <select
-                      className="sfo-select"
-                      value={rule.trigger.dueState ?? 'any'}
-                      onChange={(event) =>
-                        updateRule(rule.id, {
-                          trigger: {
-                            ...rule.trigger,
-                            dueState: event.target.value as RuleDueState,
-                          },
-                        })
-                      }
-                      aria-label="Condição de prazo"
-                    >
-                      <option value="any">Qualquer prazo</option>
-                      <option value="overdue">Atrasado</option>
-                      <option value="today">Vence hoje</option>
-                      <option value="none">Sem prazo</option>
-                      <option value="complete">Prazo concluído</option>
-                    </select>
-                  </div>
+                  <details className="sfo-rule__add-condition">
+                    <summary>
+                      <span className="sfo-rule__and">E</span>
+                      <Icon name="plus" size={12} />
+                      Adicionar condição
+                    </summary>
+                    <div className="sfo-rule__condition-menu">
+                      {!hasIncludeLabels && (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            updateRule(rule.id, {
+                              trigger: { ...rule.trigger, labelIds: [] },
+                            });
+                            event.currentTarget.closest('details')?.removeAttribute('open');
+                          }}
+                        >
+                          Com etiquetas
+                        </button>
+                      )}
+                      {!hasExcludeLabels && (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            updateRule(rule.id, {
+                              trigger: { ...rule.trigger, excludeLabelIds: [] },
+                            });
+                            event.currentTarget.closest('details')?.removeAttribute('open');
+                          }}
+                        >
+                          Sem etiquetas
+                        </button>
+                      )}
+                      {!hasDueCondition && (
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            updateRule(rule.id, {
+                              trigger: { ...rule.trigger, dueState: 'any' },
+                            });
+                            event.currentTarget.closest('details')?.removeAttribute('open');
+                          }}
+                        >
+                          Prazo
+                        </button>
+                      )}
+                      {hasIncludeLabels && hasExcludeLabels && hasDueCondition && (
+                        <span className="sfo-hint">Todas as condições disponíveis já foram adicionadas.</span>
+                      )}
+                    </div>
+                  </details>
 
                   {rule.trigger.type === 'seiUpdated' && (
                     <p className="sfo-hint" style={{ margin: 0 }}>
@@ -1399,6 +1592,19 @@ export function RulesSection({
                       {issue}
                     </p>
                   )}
+
+                  {(conflicts[rule.id]?.length ?? 0) > 0 && (
+                    <div className="sfo-rule__conflict">
+                      <strong>
+                        <Icon name="alert" size={12} /> Possível conflito com outra regra
+                      </strong>
+                      <ul>
+                        {Array.from(new Set(conflicts[rule.id])).map((message) => (
+                          <li key={message}>{message}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 </article>
               );
             })}
@@ -1456,6 +1662,18 @@ export function RulesSection({
             </ul>
           )}
         </details>
+      </SectionCard>
+
+      <SectionCard
+        title="Modelos de checklist"
+        subtitle="Crie, confira e remova os modelos usados pela ação “Aplicar modelo de checklist”."
+        icon="checklist"
+      >
+        <ChecklistTemplatesManager
+          templates={checklistTemplates}
+          onChanged={setChecklistTemplates}
+          notify={notify}
+        />
       </SectionCard>
 
       {confirmApply && (

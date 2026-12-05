@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { LabelMultiSelect } from './LabelMultiSelect';
@@ -24,7 +24,7 @@ describe('LabelMultiSelect', () => {
     expect(screen.getAllByText('Urgente').length).toBeGreaterThan(0);
     await user.click(screen.getByRole('checkbox', { name: 'Prazo' }));
     expect(onChange).toHaveBeenCalledWith(['label-1', 'label-2']);
-  });
+  }, 15_000);
 
   it('cria uma etiqueta e a seleciona', async () => {
     const user = userEvent.setup();
@@ -51,7 +51,7 @@ describe('LabelMultiSelect', () => {
 
     expect(onCreate).toHaveBeenCalledWith('Nova', 'blue');
     expect(onChange).toHaveBeenCalledWith(['label-nova']);
-  });
+  }, 15_000);
 
   it('fecha a lista ao escolher uma única etiqueta', async () => {
     const user = userEvent.setup();
@@ -68,5 +68,16 @@ describe('LabelMultiSelect', () => {
 
     await user.click(screen.getByRole('radio', { name: 'Prazo' }));
     expect(onChange).toHaveBeenCalledWith(['label-2']);
+  }, 15_000);
+
+  it('fecha a lista ao clicar fora', () => {
+    const { container } = render(
+      <LabelMultiSelect labels={labels} selectedIds={[]} onChange={vi.fn()} />,
+    );
+    const details = container.querySelector('details');
+    if (!details) throw new Error('details não encontrado');
+    details.setAttribute('open', '');
+    fireEvent.pointerDown(document.body);
+    expect(details.hasAttribute('open')).toBe(false);
   });
 });

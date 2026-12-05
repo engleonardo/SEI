@@ -120,7 +120,7 @@ function sanitizeRule(value: unknown): Rule | null {
 
   return {
     id: typeof rule.id === 'string' && rule.id ? rule.id : newRuleId(),
-    name: typeof rule.name === 'string' && rule.name.trim() ? rule.name.trim() : 'Regra',
+    name: typeof rule.name === 'string' ? rule.name.trim() : '',
     enabled: Boolean(rule.enabled),
     boardId: legacyBoardId(rule, actions),
     trigger: {

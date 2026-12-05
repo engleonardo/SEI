@@ -89,6 +89,13 @@ export function DescriptionEditor({
     const element = editorRef.current;
     if (!element) return;
     if (lastValue.current === value) return;
+    // Não reescreve o conteúdo enquanto o usuário está digitando: no Firefox,
+    // o blur seguido de novo foco pode chegar antes do estado do React e
+    // reposicionar o texto/cursor.
+    const root = element.getRootNode();
+    const active =
+      root instanceof ShadowRoot ? root.activeElement : document.activeElement;
+    if (active && (active === element || element.contains(active))) return;
     element.innerHTML = markdownToEditorHtml(value);
     lastValue.current = value;
   }, [value]);

@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { TrelloLabel } from '../../../../core/domain/types';
 import { Icon } from '../../../../ui/icons';
 import {
@@ -40,6 +40,26 @@ export function LabelMultiSelect({
   const [busy, setBusy] = useState(false);
   const selected = new Set(selectedIds);
   const selectedLabels = labels.filter((label) => selected.has(label.id));
+
+  useEffect(() => {
+    const closeOnOutside = (event: PointerEvent) => {
+      const details = detailsRef.current;
+      if (!details?.open) return;
+      const target = event.target;
+      if (target instanceof Node && !details.contains(target)) {
+        details.removeAttribute('open');
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') detailsRef.current?.removeAttribute('open');
+    };
+    document.addEventListener('pointerdown', closeOnOutside, true);
+    document.addEventListener('keydown', closeOnEscape, true);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutside, true);
+      document.removeEventListener('keydown', closeOnEscape, true);
+    };
+  }, []);
 
   const commit = (ids: string[]) => {
     onChange(multiple ? ids : ids.slice(0, 1));

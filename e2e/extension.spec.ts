@@ -87,7 +87,15 @@ test('extensão carrega, injeta no SEI e abre opções/dashboard', async () => {
     await expect(
       options.getByRole('heading', { level: 2, name: 'Regras automáticas' }),
     ).toBeVisible();
-    await expect(options.getByText('Com as etiquetas').first()).toBeVisible();
+    await expect(options.getByText('Adicionar condição').first()).toBeVisible();
+    await options.getByText('Adicionar condição').first().click();
+    await options.getByRole('button', { name: 'Com etiquetas' }).click();
+    await expect(
+      options.getByRole('button', { name: 'Remover condição com etiquetas' }).first(),
+    ).toBeVisible();
+    await expect(
+      options.getByRole('heading', { level: 2, name: 'Modelos de checklist' }),
+    ).toBeVisible();
 
     const dashboard = await context.newPage();
     await dashboard.goto(`chrome-extension://${extensionId}/dashboard.html`);

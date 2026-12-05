@@ -318,6 +318,24 @@ test('diálogo de novo cartão abre com o destino padrão', async ({ page }) => 
   await expect(page.getByRole('dialog').getByRole('button', { name: /Urgente/ })).toBeVisible();
 });
 
+test('diálogo de novo cartão permite editar a descrição em etapas', async ({ page }) => {
+  await openFixture(
+    page,
+    'sei-content-v4.html',
+    'http://sei.test/sei/controlador.php?acao=procedimento_visualizar',
+  );
+  await page.getByRole('button', { name: 'Novo cartão' }).click();
+
+  const editor = page.getByRole('dialog').getByRole('textbox', { name: 'Descrição do cartão' });
+  await editor.click();
+  await page.keyboard.type('Primeira linha');
+  await page.getByRole('dialog').getByRole('button', { name: 'Negrito' }).click();
+  await editor.click();
+  await page.keyboard.type(' editada');
+
+  await expect(editor).toContainText('Primeira linha editada');
+});
+
 test('diálogo de vínculo lista cartões do quadro e permite seleção múltipla', async ({ page }) => {
   await openFixture(
     page,

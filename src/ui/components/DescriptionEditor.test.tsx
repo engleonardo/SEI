@@ -1,8 +1,28 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { DescriptionEditor } from './DescriptionEditor';
 
+function ControlledEditor() {
+  const [value, setValue] = useState('');
+  return <DescriptionEditor value={value} onChange={setValue} />;
+}
+
 describe('DescriptionEditor', () => {
+  it('permite voltar ao editor e continuar digitando', async () => {
+    const user = userEvent.setup();
+    render(<ControlledEditor />);
+    const editor = screen.getByRole('textbox', { name: 'Descrição do cartão' });
+
+    await user.click(editor);
+    await user.keyboard('abc');
+    expect(editor.textContent).toContain('abc');
+
+    await user.click(editor);
+    await user.keyboard('def');
+    expect(editor.textContent).toContain('abcdef');
+  }, 15_000);
   it('abre com o conteúdo Markdown convertido para texto formatado', () => {
     render(<DescriptionEditor value={'**Negrito** e [link](https://trello.com)'} onChange={vi.fn()} />);
 

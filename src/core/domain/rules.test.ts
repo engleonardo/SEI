@@ -5,6 +5,7 @@ import {
   defaultRules,
   renderRuleComment,
   ruleAppliesNow,
+  ruleConflicts,
   ruleDate,
   ruleDateLabel,
   ruleDateMatches,
@@ -237,6 +238,48 @@ describe('regras', () => {
     expect(
       ruleIssue(rule({ actions: [{ type: 'moveToTop' }, { type: 'moveToBottom' }] })),
     ).toMatch(/topo ou fim/);
+  });
+
+  it('rejeita etiqueta repetida em Com e Sem e add/remove na mesma regra', () => {
+    expect(
+      ruleIssue(
+        rule({
+          trigger: {
+            type: 'completed',
+            labelIds: ['label-1'],
+            excludeLabelIds: ['label-1'],
+          },
+        }),
+      ),
+    ).toMatch(/Com.*Sem/);
+    expect(
+      ruleIssue(
+        rule({
+          actions: [
+            { type: 'addLabel', labelId: 'label-1' },
+            { type: 'removeLabel', labelId: 'label-1' },
+          ],
+        }),
+      ),
+    ).toMatch(/adicionar e remover/);
+  });
+
+  it('avisa sobre regras que podem disputar o mesmo cartão', () => {
+    const first = rule({
+      id: 'rule-1',
+      name: 'Mover para A',
+      trigger: { type: 'completed' },
+      actions: [{ type: 'moveToList', listId: 'list-a' }],
+    });
+    const second = rule({
+      id: 'rule-2',
+      name: 'Mover para B',
+      trigger: { type: 'completed' },
+      actions: [{ type: 'moveToList', listId: 'list-b' }],
+    });
+    const conflicts = ruleConflicts([first, second]);
+    expect(conflicts['rule-1']?.join(' ')).toMatch(/outra lista/);
+    expect(conflicts['rule-2']?.join(' ')).toMatch(/outra lista/);
   });
 
   describe('aplicar agora', () => {

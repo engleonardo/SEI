@@ -210,6 +210,7 @@ function findAction(rule: Rule, type: RuleActionType): RuleAction | undefined {
 
 /** Motivo pelo qual a regra não pode rodar, ou null quando está pronta. */
 export function ruleIssue(rule: Rule): string | null {
+  if (!rule.name.trim()) return 'Dê um nome para a regra.';
   if (!rule.boardId) return 'Escolha o quadro da regra.';
   if (rule.actions.length === 0) return 'Adicione pelo menos uma ação.';
 
@@ -228,6 +229,25 @@ export function ruleIssue(rule: Rule): string | null {
 
   const labels = rule.actions.filter((action) => action.type === 'addLabel' || action.type === 'removeLabel');
   if (labels.some((action) => !action.labelId)) return 'Escolha a etiqueta da ação.';
+
+  const addLabelIds = new Set(
+    rule.actions
+      .filter((action) => action.type === 'addLabel' && action.labelId)
+      .map((action) => action.labelId as string),
+  );
+  if (
+    rule.actions.some(
+      (action) =>
+        action.type === 'removeLabel' && action.labelId && addLabelIds.has(action.labelId),
+    )
+  ) {
+    return 'Uma regra não pode adicionar e remover a mesma etiqueta.';
+  }
+
+  const excludedIds = new Set(rule.trigger.excludeLabelIds ?? []);
+  if ((rule.trigger.labelIds ?? []).some((id) => excludedIds.has(id))) {
+    return 'Uma etiqueta não pode estar ao mesmo tempo em “Com” e “Sem”.';
+  }
 
   if (rule.trigger.type === 'enterList' && !rule.trigger.listId) {
     return 'Escolha a lista que dispara a regra.';
@@ -285,6 +305,125 @@ export function ruleIssue(rule: Rule): string | null {
 
 export function ruleIsConfigured(rule: Rule): boolean {
   return ruleIssue(rule) === null;
+}
+
+/**
+ * Avisos de conflito entre regras que podem disputar o mesmo cartão. Não
+ * bloqueia a execução: apenas orienta o usuário a revisar a ordem/condições.
+ */
+export function ruleConflicts(rules: Rule[]): Record<string, string[]> {
+  const result: Record<string, string[]> = {};
+  const push = (id: string, message: string) => {
+    result[id] = [...(result[id] ?? []), message];
+  };
+  const enabled = rules.filter((rule) => rule.enabled && rule.boardId);
+
+  for (let index = 0; index < enabled.length; index += 1) {
+    const first = enabled[index];
+    if (!first) continue;
+    for (let otherIndex = index + 1; otherIndex < enabled.length; otherIndex += 1) {
+      const second = enabled[otherIndex];
+      if (!second || first.boardId !== second.boardId) continue;
+      if (first.trigger.type !== second.trigger.type) continue;
+      const firstList = first.trigger.listId ?? '';
+      const secondList = second.trigger.listId ?? '';
+      if (firstList && secondList && firstList !== secondList) continue;
+
+      const firstName = first.name || 'Nova regra';
+      const secondName = second.name || 'Nova regra';
+
+      const firstMove = first.actions.find(
+        (action) => action.type === 'moveToList' && action.listId,
+      )?.listId;
+      const secondMove = second.actions.find(
+        (action) => action.type === 'moveToList' && action.listId,
+      )?.listId;
+      if (firstMove && secondMove && firstMove !== secondMove) {
+        push(first.id, `Também move cartões para outra lista em “${secondName}”.`);
+        push(second.id, `Também move cartões para outra lista em “${firstName}”.`);
+      }
+
+      const firstAdds = new Set(
+        first.actions
+          .filter((action) => action.type === 'addLabel' && action.labelId)
+          .map((action) => action.labelId as string),
+      );
+      const secondRemoves = new Set(
+        second.actions
+          .filter((action) => action.type === 'removeLabel' && action.labelId)
+          .map((action) => action.labelId as string),
+      );
+      if (Array.from(firstAdds).some((id) => secondRemoves.has(id))) {
+        push(first.id, `Adiciona uma etiqueta que “${secondName}” remove.`);
+        push(second.id, `Remove uma etiqueta que “${firstName}” adiciona.`);
+      }
+      const secondAdds = new Set(
+        second.actions
+          .filter((action) => action.type === 'addLabel' && action.labelId)
+          .map((action) => action.labelId as string),
+      );
+      const firstRemoves = new Set(
+        first.actions
+          .filter((action) => action.type === 'removeLabel' && action.labelId)
+          .map((action) => action.labelId as string),
+      );
+      if (Array.from(secondAdds).some((id) => firstRemoves.has(id))) {
+        push(second.id, `Adiciona uma etiqueta que “${firstName}” remove.`);
+        push(first.id, `Remove uma etiqueta que “${secondName}” adiciona.`);
+      }
+
+      const firstCompletes = first.actions.some((action) => action.type === 'markComplete');
+      const secondReopens = second.actions.some((action) => action.type === 'reopenCard');
+      if (firstCompletes && secondReopens) {
+        push(first.id, `Conclui o cartão enquanto “${secondName}” o reabre.`);
+        push(second.id, `Reabre o cartão enquanto “${firstName}” o conclui.`);
+      }
+      if (
+        second.actions.some((action) => action.type === 'markComplete') &&
+        first.actions.some((action) => action.type === 'reopenCard')
+      ) {
+        push(second.id, `Conclui o cartão enquanto “${firstName}” o reabre.`);
+        push(first.id, `Reabre o cartão enquanto “${secondName}” o conclui.`);
+      }
+
+      const firstClears = first.actions.some((action) => action.type === 'clearDates');
+      const secondDates = second.actions.some(
+        (action) => action.type === 'setStartDate' || action.type === 'setDueDate',
+      );
+      if (firstClears && secondDates) {
+        push(first.id, `Limpa datas enquanto “${secondName}” define uma data.`);
+        push(second.id, `Define uma data enquanto “${firstName}” limpa as datas.`);
+      }
+      if (
+        second.actions.some((action) => action.type === 'clearDates') &&
+        first.actions.some(
+          (action) => action.type === 'setStartDate' || action.type === 'setDueDate',
+        )
+      ) {
+        push(second.id, `Limpa datas enquanto “${firstName}” define uma data.`);
+        push(first.id, `Define uma data enquanto “${secondName}” limpa as datas.`);
+      }
+
+      const firstDescription = first.actions.find((action) => action.type === 'setDescription');
+      const secondDescription = second.actions.find((action) => action.type === 'setDescription');
+      if (firstDescription && secondDescription && (firstDescription.mode === 'replace' || secondDescription.mode === 'replace')) {
+        push(first.id, `Altera a descrição junto com “${secondName}”.`);
+        push(second.id, `Altera a descrição junto com “${firstName}”.`);
+      }
+      const firstNameAction = first.actions.find((action) => action.type === 'setCardName');
+      const secondNameAction = second.actions.find((action) => action.type === 'setCardName');
+      if (
+        firstNameAction &&
+        secondNameAction &&
+        (firstNameAction.mode === 'replace' || secondNameAction.mode === 'replace')
+      ) {
+        push(first.id, `Altera o nome junto com “${secondName}”.`);
+        push(second.id, `Altera o nome junto com “${firstName}”.`);
+      }
+    }
+  }
+
+  return result;
 }
 
 export interface RuleEvent {
