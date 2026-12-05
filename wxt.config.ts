@@ -36,7 +36,11 @@ export default defineConfig({
     ...(browser === 'firefox'
       ? { optional_permissions: ['*://*/*'] }
       : { optional_host_permissions: ['*://*/*'] }),
-    host_permissions: ['https://api.trello.com/*', 'https://auth.atlassian.com/*'],
+    host_permissions: [
+      'https://api.trello.com/*',
+      'https://auth.atlassian.com/*',
+      'https://engleonardo.github.io/SEI/*',
+    ],
     web_accessible_resources: [
       {
         resources: ['icon-128.png'],
