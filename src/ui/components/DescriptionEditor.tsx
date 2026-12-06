@@ -107,6 +107,12 @@ export function DescriptionEditor({
 
   useEffect(() => {
     const element = editorRef.current;
+    if (!element) return;
+    element.setAttribute('contenteditable', disabled ? 'false' : 'true');
+  }, [disabled]);
+
+  useEffect(() => {
+    const element = editorRef.current;
     if (!element || !autoFocus) return;
     element.focus();
     placeCaretAtEnd(element);
@@ -119,8 +125,7 @@ export function DescriptionEditor({
     syncCheckboxAttributes(element);
     const markdown = editorHtmlToMarkdown(element.innerHTML);
     lastValue.current = markdown;
-    onChange(markdown);
-  };
+    onChange(markdown);  };
 
   const run = (command: string, argument?: string) => {
     if (disabled) return;
@@ -258,7 +263,6 @@ export function DescriptionEditor({
       <div
         ref={editorRef}
         className="sf-editor__content"
-        contentEditable={!disabled}
         suppressContentEditableWarning
         role="textbox"
         aria-multiline="true"

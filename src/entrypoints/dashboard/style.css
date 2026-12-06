@@ -2229,6 +2229,11 @@
   --sf-danger: var(--danger);
   --sf-danger-soft: var(--danger-soft);
   --sf-success: var(--success);
+  --sf-success-soft: var(--success-soft);
+  --sf-warning: var(--warning);
+  --sf-warning-soft: var(--warning-soft);
+  --sf-accent-soft: var(--accent-soft);
+  --sf-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
   --sf-radius: 12px;
   --sf-radius-sm: 8px;
   --sf-shadow-sm: 0 4px 14px rgba(15, 23, 42, 0.08);
@@ -3155,3 +3160,5 @@
     max-width: 86vw;
   }
 }
+
+.sdo-page .sf-modal-overlay { z-index: 2147483000; }
