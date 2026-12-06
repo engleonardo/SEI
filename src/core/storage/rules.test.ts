@@ -46,4 +46,38 @@ describe('storage de regras', () => {
 
     expect(stored?.actions[0]?.text).toBeUndefined();
   });
+
+  it('preserva exclusão de etiquetas, prazo, modo de texto e opções de data', async () => {
+    const { getRules, saveRules } = await import('./rules');
+    const rule = createRule({
+      trigger: {
+        type: 'seiUpdated',
+        listId: 'list-1',
+        labelIds: ['label-a'],
+        excludeLabelIds: ['label-x'],
+        dueState: 'overdue',
+      },
+      actions: [
+        { type: 'setDescription', text: 'Atualizado em {data}', mode: 'append' },
+        { type: 'setCardName', text: '[SEI]', mode: 'prepend' },
+        { type: 'setDueDate', days: 3, fromCurrent: true, onlyIfEmpty: true },
+        { type: 'moveToBottom' },
+      ],
+    });
+
+    await saveRules([rule]);
+    const [stored] = await getRules();
+
+    expect(stored?.trigger.excludeLabelIds).toEqual(['label-x']);
+    expect(stored?.trigger.dueState).toBe('overdue');
+    expect(stored?.actions[0]).toMatchObject({ type: 'setDescription', mode: 'append' });
+    expect(stored?.actions[1]).toMatchObject({ type: 'setCardName', mode: 'prepend' });
+    expect(stored?.actions[2]).toMatchObject({
+      type: 'setDueDate',
+      days: 3,
+      fromCurrent: true,
+      onlyIfEmpty: true,
+    });
+    expect(stored?.actions[3]).toMatchObject({ type: 'moveToBottom' });
+  });
 });

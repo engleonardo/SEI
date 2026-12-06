@@ -267,6 +267,7 @@ export function CreateCardDialog({
   return (
     <Modal
       title="Novo cartão no Trello"
+      inline
       subtitle={
         processNumber
           ? `Vinculado ao processo ${processNumber}`

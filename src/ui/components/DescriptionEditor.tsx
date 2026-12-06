@@ -81,6 +81,8 @@ export function DescriptionEditor({
 }: DescriptionEditorProps) {
   const editorRef = useRef<HTMLDivElement>(null);
   const lastValue = useRef<string | null>(null);
+  const editingRef = useRef(false);
+  const interactedRef = useRef(false);
   const savedRange = useRef<Range | null>(null);
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState('');
@@ -89,9 +91,25 @@ export function DescriptionEditor({
     const element = editorRef.current;
     if (!element) return;
     if (lastValue.current === value) return;
+    if (editingRef.current || interactedRef.current) return;
+    // Não reescreve o conteúdo enquanto o usuário está digitando: no Firefox,
+    // o blur seguido de novo foco pode chegar antes do estado do React e
+    // reposicionar o texto/cursor.
+    let active = document.activeElement as HTMLElement | null;
+    while (active?.shadowRoot?.activeElement) {
+      active = active.shadowRoot.activeElement as HTMLElement;
+    }
+    if (active && (active === element || element.contains(active))) return;
+    if (element.matches(':focus') || element.contains(document.activeElement)) return;
     element.innerHTML = markdownToEditorHtml(value);
     lastValue.current = value;
   }, [value]);
+
+  useEffect(() => {
+    const element = editorRef.current;
+    if (!element) return;
+    element.setAttribute('contenteditable', disabled ? 'false' : 'true');
+  }, [disabled]);
 
   useEffect(() => {
     const element = editorRef.current;
@@ -103,11 +121,11 @@ export function DescriptionEditor({
   const emit = () => {
     const element = editorRef.current;
     if (!element) return;
+    interactedRef.current = true;
     syncCheckboxAttributes(element);
     const markdown = editorHtmlToMarkdown(element.innerHTML);
     lastValue.current = markdown;
-    onChange(markdown);
-  };
+    onChange(markdown);  };
 
   const run = (command: string, argument?: string) => {
     if (disabled) return;
@@ -245,7 +263,6 @@ export function DescriptionEditor({
       <div
         ref={editorRef}
         className="sf-editor__content"
-        contentEditable={!disabled}
         suppressContentEditableWarning
         role="textbox"
         aria-multiline="true"
@@ -255,7 +272,19 @@ export function DescriptionEditor({
         onChange={(event) => {
           if ((event.target as HTMLElement).closest('input[type="checkbox"]')) emit();
         }}
-        onBlur={emit}
+        onFocus={() => {
+          editingRef.current = true;
+          interactedRef.current = true;
+        }}
+        onPointerDown={() => {
+          editingRef.current = true;
+          interactedRef.current = true;
+        }}
+        onBlur={() => {
+          emit();
+          editingRef.current = false;
+          interactedRef.current = false;
+        }}
         onPaste={(event) => {
           const text = event.clipboardData.getData('text/plain');
           if (!text) return;
@@ -268,6 +297,24 @@ export function DescriptionEditor({
           if ((event.target as HTMLElement).closest('input[type="checkbox"]')) emit();
         }}
         onKeyDown={(event) => {
+          editingRef.current = true;
+          interactedRef.current = true;
+          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+            const element = editorRef.current;
+            if (!element) return;
+            event.preventDefault();
+            element.focus();
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            const selection = selectionFor(element);
+            if (selection) {
+              selection.removeAllRanges();
+              selection.addRange(range);
+            } else {
+              document.execCommand('selectAll');
+            }
+            return;
+          }
           if (event.key === 'Escape') {
             event.preventDefault();
             setLinkOpen(false);

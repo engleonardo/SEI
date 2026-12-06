@@ -6,6 +6,7 @@ import type {
   RuleRunDate,
   RuleRunLabel,
   RuleRunMove,
+  RuleRunText,
 } from '../domain/rules';
 
 const RUNS_KEY = 'sei-flow:rule-runs:v1';
@@ -78,6 +79,18 @@ function sanitizeComplete(value: unknown): RuleRunComplete | null {
   };
 }
 
+function sanitizeText(value: unknown): RuleRunText | null {
+  if (!value || typeof value !== 'object') return null;
+  const text = value as Record<string, unknown>;
+  if (typeof text.cardId !== 'string') return null;
+  return {
+    cardId: text.cardId,
+    cardName: typeof text.cardName === 'string' ? text.cardName : '',
+    previous: typeof text.previous === 'string' ? text.previous : '',
+    next: typeof text.next === 'string' ? text.next : '',
+  };
+}
+
 function sanitizeList<T>(value: unknown, sanitize: (item: unknown) => T | null): T[] {
   return Array.isArray(value) ? value.map(sanitize).filter((item): item is T => Boolean(item)) : [];
 }
@@ -96,6 +109,8 @@ function sanitizeRun(value: unknown): RuleRun | null {
     dates: sanitizeList(run.dates, sanitizeDate),
     comments: sanitizeList(run.comments, sanitizeComment),
     completes: sanitizeList(run.completes, sanitizeComplete),
+    descriptions: sanitizeList(run.descriptions, sanitizeText),
+    names: sanitizeList(run.names, sanitizeText),
   };
 }
 

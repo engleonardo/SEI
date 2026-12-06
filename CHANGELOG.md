@@ -3,6 +3,36 @@
 Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o projeto usa [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.8.4] - 2026-12-06
+
+### Adicionado
+
+- **Regras por etiqueta com inclusão e exclusão**: “Com as etiquetas” (qualquer uma/todas) e “Sem as etiquetas”, sem permitir a mesma etiqueta nos dois lados.
+- **Criação de etiqueta no seletor de regras**, com nome e cor.
+- **Ação “Alterar descrição do cartão”**: adicionar acima, adicionar abaixo ou substituir, usando o mesmo editor de texto do cartão.
+- **Ação “Alterar nome do cartão”**: adicionar antes, adicionar depois ou substituir.
+- **Condição de prazo** (atrasado, vence hoje, sem prazo, concluído) e **condição de lista para qualquer gatilho**.
+- **Mover para o fim da lista**.
+- **Datas relativas à data atual do cartão** e opção **“só se estiver vazio”**.
+- **Condições recolhíveis** em “E + Adicionar condição”, com blocos removíveis.
+- **Modelos de checklist** na aba Regras: criar, conferir, editar e remover.
+- **Avisos de conflito** entre regras que disputam o mesmo cartão (movimento, etiquetas, datas, conclusão, descrição ou nome).
+- Botão **Nova regra** também no topo da tela.
+
+### Corrigido
+
+- **Editor de descrição no modal de novo cartão**: o `contentEditable` dentro do portal do React no Firefox não aplicava Backspace nem substituição de seleção. O modal agora é inline e a edição funciona.
+- **Sincronização de modelos de checklist**: primeiro push de um navegador novo preserva regras/modelos do remoto; reparo automático de modelos ausentes quando uma regra aponta para eles.
+- **Login OAuth no Firefox**: o host da página de callback é liberado no manifest/permissão, evitando ficar “conectando” após o aceite.
+- Regras novas começam sem nome, ações ou gatilho pré-selecionado; a lista de etiquetas e o menu de condições fecham ao clicar fora.
+- Validações para impedir adicionar/remover a mesma etiqueta, etiqueta repetida em “Com/Sem”, topo/fim juntos, listas de destino diferentes, datas conflitantes e conclusão/reabertura na mesma regra.
+
+### Alterado
+
+- **Firefox**: a permissão do host `engleonardo.github.io/SEI/*` é necessária para o callback OAuth. No Chrome/Edge ela é opcional e solicitada no clique de login.
+- **Persistência/sync**: as novas ações e campos entram em `saveRules`, no quadro de configuração, no backup e na cópia de regras entre quadros.
+- **Desfazer**: alterações de descrição e nome entram no histórico e são revertidas com segurança.
+
 ## [1.8.3] - 2026-12-02
 
 ### Adicionado

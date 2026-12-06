@@ -6,25 +6,34 @@ import {
   type Rule,
   type RuleAction,
   type RuleActionType,
+  type RuleTrigger,
   type RuleTriggerType,
 } from '../domain/rules';
 
 const RULES_KEY = 'sei-flow:rules:v1';
 const MAX_COMMENT_LENGTH = 4000;
+const MAX_DESCRIPTION_LENGTH = 16000;
+const MAX_NAME_LENGTH = 1000;
 
 const ACTION_TYPES: ReadonlySet<RuleActionType> = new Set([
   'moveToList',
   'moveToTop',
+  'moveToBottom',
   'addLabel',
   'removeLabel',
   'setStartDate',
   'setDueDate',
   'clearDates',
   'addComment',
+  'setDescription',
+  'setCardName',
   'applyChecklist',
   'markComplete',
   'reopenCard',
 ]);
+
+const DUE_STATES = new Set(['any', 'overdue', 'today', 'none', 'complete']);
+const TEXT_MODES = new Set(['append', 'prepend', 'replace']);
 
 const TRIGGER_TYPES: ReadonlySet<RuleTriggerType> = new Set([
   'created',
@@ -47,8 +56,18 @@ function sanitizeAction(value: unknown): RuleAction | null {
   if (typeof type !== 'string' || !ACTION_TYPES.has(type as RuleActionType)) {
     return null;
   }
+  const maxText =
+    type === 'setDescription'
+      ? MAX_DESCRIPTION_LENGTH
+      : type === 'setCardName'
+        ? MAX_NAME_LENGTH
+        : MAX_COMMENT_LENGTH;
   const text =
-    typeof action.text === 'string' ? action.text.slice(0, MAX_COMMENT_LENGTH) : undefined;
+    typeof action.text === 'string' ? action.text.slice(0, maxText) : undefined;
+  const mode =
+    typeof action.mode === 'string' && TEXT_MODES.has(action.mode)
+      ? (action.mode as RuleAction['mode'])
+      : undefined;
   const result: RuleAction = {
     type: type as RuleActionType,
     listId: typeof action.listId === 'string' ? action.listId : undefined,
@@ -58,9 +77,16 @@ function sanitizeAction(value: unknown): RuleAction | null {
       typeof action.templateId === 'string' && action.templateId.trim()
         ? action.templateId.trim()
         : undefined,
+    templateName:
+      typeof action.templateName === 'string' && action.templateName.trim()
+        ? action.templateName.trim().slice(0, 120)
+        : undefined,
     days: sanitizeDays(action.days),
+    fromCurrent: action.fromCurrent === true,
+    onlyIfEmpty: action.onlyIfEmpty === true,
+    mode,
     // Preserva o texto exatamente como digitado (espaços inclusive); só
-    // descarta comentário vazio.
+    // descarta texto vazio.
     text: text && text.trim() ? text : undefined,
   };
   return result;
@@ -94,7 +120,7 @@ function sanitizeRule(value: unknown): Rule | null {
 
   return {
     id: typeof rule.id === 'string' && rule.id ? rule.id : newRuleId(),
-    name: typeof rule.name === 'string' && rule.name.trim() ? rule.name.trim() : 'Regra',
+    name: typeof rule.name === 'string' ? rule.name.trim() : '',
     enabled: Boolean(rule.enabled),
     boardId: legacyBoardId(rule, actions),
     trigger: {
@@ -105,8 +131,17 @@ function sanitizeRule(value: unknown): Rule | null {
             (id): id is string => typeof id === 'string' && Boolean(id),
           )
         : undefined,
+      excludeLabelIds: Array.isArray(trigger.excludeLabelIds)
+        ? trigger.excludeLabelIds.filter(
+            (id): id is string => typeof id === 'string' && Boolean(id),
+          )
+        : undefined,
       labelMode:
         trigger.labelMode === 'all' ? 'all' : trigger.labelMode === 'any' ? 'any' : undefined,
+      dueState:
+        typeof trigger.dueState === 'string' && DUE_STATES.has(trigger.dueState)
+          ? (trigger.dueState as RuleTrigger['dueState'])
+          : undefined,
     },
     actions,
     requiresSeiLink: rule.requiresSeiLink !== false,

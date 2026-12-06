@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { AuthStatus } from '../../../core/auth/session';
 import type { ConnectionInfo, Settings } from '../../../core/domain/types';
 import { callRpc, errorMessage } from '../../../core/messaging/client';
+import { requestOAuthCallbackAccess } from '../../../core/activation/permission';
 import { openDashboard } from '../../../core/messaging/actions';
 import { Icon } from '../../../ui/icons';
 import { ConfirmDialog } from '../../../ui/components/Modal';
@@ -72,6 +73,16 @@ export function ConnectionSection({
   const login = async () => {
     setAuthBusy(true);
     try {
+      // Em alguns Firefox o host da callback não é liberado só pelo manifest.
+      // O pedido precisa ocorrer no clique, antes de qualquer await.
+      const callbackAllowed = await requestOAuthCallbackAccess();
+      if (!callbackAllowed) {
+        notify({
+          kind: 'warning',
+          text: 'Permita o acesso a engleonardo.github.io para concluir o login do Trello. Se preferir, use APP-KEY/TOKEN.',
+        });
+        return;
+      }
       await callRpc('auth:start', undefined);
 
       // O login acontece em outra aba; aguarda a sessão aparecer.
@@ -88,7 +99,9 @@ export function ConnectionSection({
       }
 
       if (!status) {
-        throw new Error('Tempo esgotado. Conclua a autorização na aba do Trello e tente novamente.');
+        throw new Error(
+          'Tempo esgotado. Se a aba de callback foi aberta, confirme a permissão para engleonardo.github.io ou use APP-KEY/TOKEN.',
+        );
       }
 
       setAuth(status);

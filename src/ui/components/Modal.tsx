@@ -13,6 +13,8 @@ export interface ModalProps {
   size?: 'sm' | 'md';
   className?: string;
   closeOnBackdrop?: boolean;
+  /** Evita portal em conteúdo editável no Firefox (bug de edição). */
+  inline?: boolean;
 }
 
 const modalStack: symbol[] = [];
@@ -56,6 +58,7 @@ export function Modal({
   size = 'md',
   className,
   closeOnBackdrop = true,
+  inline = false,
 }: ModalProps) {
   const [container] = useState(() => getDialogContainer());
   const titleId = useId();
@@ -116,7 +119,7 @@ export function Modal({
     };
   }, []);
 
-  return createPortal(
+  const dialog = (
     <div
       className="sf-modal-overlay"
       onMouseDown={(event) => {
@@ -145,9 +148,10 @@ export function Modal({
         <div className="sf-modal__body">{children}</div>
         {footer && <div className="sf-modal__footer">{footer}</div>}
       </div>
-    </div>,
-    container,
+    </div>
   );
+
+  return inline ? dialog : createPortal(dialog, container);
 }
 
 export interface ConfirmDialogProps {

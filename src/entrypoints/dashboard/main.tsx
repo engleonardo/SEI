@@ -39,6 +39,7 @@ import {
   writeLastVisit,
   type DashboardFilters as Filters,
 } from './model';
+import '../../ui/styles.css';
 import '../options/style.css';
 import './style.css';
 import { usePinnedCards } from '../../ui/hooks/usePinnedCards';

@@ -83,6 +83,19 @@ export function copyRulesToBoard(
       }
     }
 
+    let excludeLabelIds: string[] | undefined;
+    if (!missing && rule.trigger.excludeLabelIds && rule.trigger.excludeLabelIds.length > 0) {
+      excludeLabelIds = [];
+      for (const labelId of rule.trigger.excludeLabelIds) {
+        const mapped = mapLabel(labelId);
+        if (!mapped) {
+          missing = true;
+          break;
+        }
+        excludeLabelIds.push(mapped.id);
+      }
+    }
+
     const actions: RuleAction[] = [];
     for (const action of rule.actions) {
       if (missing) break;
@@ -124,6 +137,7 @@ export function copyRulesToBoard(
         ...rule.trigger,
         listId: triggerListId,
         labelIds: rule.trigger.labelIds ? triggerLabelIds : undefined,
+        excludeLabelIds: rule.trigger.excludeLabelIds ? excludeLabelIds : undefined,
       },
       actions,
     });

@@ -397,11 +397,13 @@ const handlers = {
   'checklists:template-save': async ({ id, name, items }) => {
     const templates = await saveChecklistTemplate({ id, name, items });
     queueConfigSync();
+    await markSyncChanged();
     return templates;
   },
   'checklists:template-delete': async ({ id }) => {
     const templates = await deleteChecklistTemplate(id);
     queueConfigSync();
+    await markSyncChanged();
     return templates;
   },
   'trello:card-comments': ({ cardId }) => repository.getComments(cardId),
