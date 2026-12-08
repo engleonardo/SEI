@@ -20,6 +20,15 @@ Para desenvolver, gere o build com `npm run build` e carregue a pasta `.output/c
 
 > **Firefox:** requer **115 ou superior** no desktop (Android: 142+). No Firefox 115–126, o login por aba pode exigir liberação manual do host `engleonardo.github.io`; se não concluir, use a opção **APP-KEY/TOKEN manual** em Opções → Conexão.
 
+## Manual do usuário
+
+O guia completo, com todas as telas, opções, receitas e solução de problemas, está disponível gratuitamente:
+
+- **Ler no navegador:** [Manual do SEI Flow](https://engleonardo.github.io/SEI/manual/)
+- **Baixar o PDF:** [manual-sei-flow.pdf](https://engleonardo.github.io/SEI/manual/manual-sei-flow.pdf)
+
+O manual é atualizado junto com a extensão e usa dados fictícios em todos os exemplos.
+
 ## O que você resolve com o SEI Flow
 
 - **Login com o Trello:** conecte sua conta em um clique (OAuth 2.0), sem copiar APP-KEY/TOKEN; os tokens ficam apenas no navegador.
