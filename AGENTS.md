@@ -74,6 +74,14 @@ Antes de concluir qualquer mudança, rode `npm run verify`. Para mudanças de UI
 - Envio automático à Chrome Web Store/AMO em `publish-store.yml` quando os segredos existirem.
 - O Edge publica automaticamente em `publish-edge.yml` (Publish API, `/v1/products/...`); `InProgressSubmission` é aviso, não falha.
 
+## Manual do usuário
+
+- Manual publicado em https://engleonardo.github.io/SEI/manual/, com link fixo para `site/manual/manual-sei-flow.pdf`.
+- **Regra absoluta:** toda nova versão da extensão exige atualizar o manual antes da publicação. Revise telas, funcionalidades, limites, números e imagens; atualize a versão na capa e no texto; regere o PDF e substitua `site/manual/manual-sei-flow.pdf`. O manual não pode ficar defasado em relação à extensão publicada.
+- O texto-fonte e as imagens ficam no Vault, em `04 - Referências/Manual do usuário SEI Flow`, fora deste repositório.
+- Depois do deploy, confira que o PDF publicado é idêntico ao aprovado e que a página abriu.
+- Próxima versão: incluir o link do manual em **Opções → Links úteis**, ao lado de Privacidade.
+
 ## Git
 
 - Commits Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `chore:`).
