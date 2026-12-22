@@ -2,7 +2,6 @@ import { useState } from 'react';
 import type { Settings } from '../../../core/domain/types';
 import { callRpc, errorMessage } from '../../../core/messaging/client';
 import { Icon } from '../../../ui/icons';
-import { ConfirmDialog } from '../../../ui/components/Modal';
 import { SectionCard, Spinner, type Notice } from './shared';
 
 interface BackupPreview {
@@ -386,20 +385,29 @@ export function BackupSection({
                 <li key={line}>{line}</li>
               ))}
             </ul>
+            <div className="sfo-actions" style={{ marginTop: 12 }}>
+              <button
+                type="button"
+                className="sfo-btn sfo-btn--primary"
+                onClick={() => void confirmImport()}
+                disabled={importing}
+              >
+                {importing ? <Spinner /> : <Icon name="check" size={14} />}
+                Importar configurações
+              </button>
+              <button
+                type="button"
+                className="sfo-btn"
+                onClick={() => setPreview(null)}
+                disabled={importing}
+              >
+                Cancelar
+              </button>
+            </div>
           </div>
         )}
       </SectionCard>
 
-      {preview && (
-        <ConfirmDialog
-          title="Importar configurações"
-          message={`${previewLines(preview, importRules).join(' ')} As configurações atuais serão substituídas. Deseja continuar?`}
-          confirmLabel="Importar"
-          busy={importing}
-          onConfirm={() => void confirmImport()}
-          onClose={() => setPreview(null)}
-        />
-      )}
     </>
   );
 }
