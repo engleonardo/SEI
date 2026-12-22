@@ -470,6 +470,9 @@ async function mergeSnapshotForPush(client: TrelloClient): Promise<RemoteConfig>
 
   if (useRemoteRules) await saveRules(remoteRules as Rule[]);
   if (useRemoteTemplates) await replaceChecklistTemplates(remoteTemplates);
+  // Preserva localmente o que veio do remoto (ex.: cores dos quadros) para o
+  // próximo push deste navegador não apagar a configuração real.
+  await saveSettings(merged.settings ?? {});
   if (useRemoteRules || useRemoteTemplates) await markSyncChanged();
   return merged;
 }

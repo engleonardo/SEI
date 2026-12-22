@@ -455,24 +455,26 @@ const handlers = {
             targetBoard = undefined;
           }
         }
+        const sourceDefaultList =
+          sourceDefaultBoard?.lists?.find(
+            (list) => list.id === incomingSettings.defaultListId,
+          ) ??
+          sourceDefaultBoard?.lists?.find(
+            (list) =>
+              normalizeCatalogName(list.name) ===
+              normalizeCatalogName(incomingSettings.defaultListName ?? ''),
+          );
+        const defaultListName =
+          sourceDefaultList?.name ?? incomingSettings.defaultListName ?? '';
         let targetList = targetBoard
           ? targetBoard.lists.find(
               (list) =>
-                normalizeCatalogName(list.name) ===
-                normalizeCatalogName(incomingSettings.defaultListName ?? ''),
+                normalizeCatalogName(list.name) === normalizeCatalogName(defaultListName),
             )
           : undefined;
-        if (
-          targetBoard &&
-          !targetList &&
-          incomingSettings.defaultListName &&
-          mode === 'create'
-        ) {
+        if (targetBoard && !targetList && defaultListName && mode === 'create') {
           try {
-            const createdList = await catalogOps.createList(
-              targetBoard.id,
-              incomingSettings.defaultListName,
-            );
+            const createdList = await catalogOps.createList(targetBoard.id, defaultListName);
             targetBoard.lists.push(createdList);
             targetList = createdList;
           } catch {

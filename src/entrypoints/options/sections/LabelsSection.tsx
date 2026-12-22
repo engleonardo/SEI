@@ -11,24 +11,29 @@ function LabelColorPicker({
   value,
   onChange,
   label,
+  allowNone = false,
 }: {
   value: string;
   onChange: (color: string) => void;
   label: string;
+  allowNone?: boolean;
 }) {
+  const options = allowNone ? ['', ...TRELLO_LABEL_COLORS] : TRELLO_LABEL_COLORS;
   return (
     <div className="sfo-label-colors" role="group" aria-label={label}>
-      {TRELLO_LABEL_COLORS.map((color) => (
+      {options.map((color) => (
         <button
-          key={color}
+          key={color || 'none'}
           type="button"
           className={`sfo-label-color${value === color ? ' is-active' : ''}`}
-          style={{ background: labelColorHex(color) }}
-          title={color.replace(/_/g, ' ')}
-          aria-label={color.replace(/_/g, ' ')}
+          style={{ background: color ? labelColorHex(color) : 'transparent' }}
+          title={color ? color.replace(/_/g, ' ') : 'Sem cor'}
+          aria-label={color ? color.replace(/_/g, ' ') : 'Sem cor'}
           aria-pressed={value === color}
           onClick={() => onChange(color)}
-        />
+        >
+          {!color && <Icon name="close" size={10} />}
+        </button>
       ))}
     </div>
   );
@@ -92,7 +97,7 @@ export function LabelsSection({
   const startEdit = (label: TrelloLabel) => {
     setCreating(false);
     setEditingId(label.id);
-    setDraft({ name: label.name || '', color: label.color || 'blue' });
+    setDraft({ name: label.name || '', color: label.color || '' });
   };
 
   const saveEdit = async () => {
@@ -103,7 +108,8 @@ export function LabelsSection({
         boardId,
         labelId: editingId,
         name: draft.name,
-        color: draft.color || 'blue',
+        // Etiqueta sem cor continua sem cor ao renomear: só envia cor se houver uma escolhida.
+        ...(draft.color ? { color: draft.color } : {}),
       });
       setLabels((previous) =>
         previous.map((item) => (item.id === editingId ? updated : item)),
@@ -231,6 +237,7 @@ export function LabelsSection({
                       <LabelColorPicker
                         value={draft.color}
                         label="Cor da etiqueta"
+                        allowNone={!label.color}
                         onChange={(color) => setDraft((previous) => ({ ...previous, color }))}
                       />
                       {previewChip(draft)}
