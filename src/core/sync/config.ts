@@ -8,6 +8,11 @@ import {
   replaceChecklistTemplates,
 } from '../storage/checklist-templates';
 import { getSettings, saveSettings } from '../storage/settings';
+import {
+  applySeenProcesses,
+  getSeenProcesses,
+  mergeSeenProcesses,
+} from '../storage/processes';
 import { markSyncChanged } from '../storage/sync-tick';
 import { TrelloClient } from '../trello/client';
 
@@ -67,6 +72,28 @@ interface RemoteConfig {
   rules: unknown;
   settings?: Partial<Settings>;
   templates?: unknown;
+  /** Processos já vistos em algum navegador (número para horário da ciência). */
+  seen?: Record<string, number>;
+}
+
+function normalizeSeen(value: unknown): Record<string, number> {
+  if (!value || typeof value !== 'object') return {};
+  const result: Record<string, number> = {};
+  for (const [number, at] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof at === 'number' && Number.isFinite(at)) result[number] = at;
+  }
+  return result;
+}
+
+function mergeSeenMaps(
+  first: Record<string, number>,
+  second: Record<string, number>,
+): Record<string, number> {
+  const result: Record<string, number> = { ...first };
+  for (const [number, at] of Object.entries(second)) {
+    if (!result[number] || at > result[number]) result[number] = at;
+  }
+  return result;
 }
 
 export interface SyncResult {
@@ -194,6 +221,7 @@ function parseRemote(json: string): RemoteConfig | null {
       rules: Array.isArray(parsed.rules) ? parsed.rules : undefined,
       settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {},
       templates: Array.isArray(parsed.templates) ? parsed.templates : undefined,
+      seen: normalizeSeen(parsed.seen),
     };
   } catch {
     return null;
@@ -255,16 +283,17 @@ async function writeRemote(
 }
 
 async function localSnapshot(): Promise<RemoteConfig> {
-  const [rules, settings, templates] = await Promise.all([
+  const [rules, settings, templates, seen] = await Promise.all([
     getRules(),
     getSettings(),
     listChecklistTemplates(),
+    getSeenProcesses(),
   ]);
   const destination: Partial<Settings> = {};
   for (const key of DESTINATION_KEYS) {
     if (typeof settings[key] === 'string') destination[key] = settings[key] as string;
   }
-  return { v: 1, updatedAt: Date.now(), rules, settings: destination, templates };
+  return { v: 1, updatedAt: Date.now(), rules, settings: destination, templates, seen };
 }
 
 function ruleSignature(rule: Record<string, unknown>): string {
@@ -298,6 +327,7 @@ interface ConfigBackup {
   rules: unknown;
   settings: Partial<Settings>;
   templates?: unknown;
+  seen?: Record<string, number>;
 }
 
 /**
@@ -312,6 +342,7 @@ export async function backupLocalConfig(owner?: string): Promise<void> {
     rules: snapshot.rules,
     settings: snapshot.settings ?? {},
     templates: snapshot.templates,
+    seen: snapshot.seen,
   };
   await browser.storage.local.set({ [BACKUP_KEY]: backup });
 }
@@ -339,6 +370,11 @@ export async function restoreLocalConfig(owner?: string): Promise<boolean> {
     if (typeof value === 'string') patch[key] = value;
   }
   if (Object.keys(patch).length > 0) await saveSettings(patch);
+  if (backup.seen && typeof backup.seen === 'object') {
+    const seen = normalizeSeen(backup.seen);
+    await mergeSeenProcesses(seen);
+    await applySeenProcesses(seen);
+  }
   await browser.storage.local.remove(BACKUP_KEY);
   await markDirty();
   return true;
@@ -379,7 +415,13 @@ async function mergeSnapshotForPush(client: TrelloClient): Promise<RemoteConfig>
     await repairMissingTemplates(remote.config);
   }
   const snapshot = await localSnapshot();
-  if (meta.updatedAt !== 0 || !remote) return snapshot;
+  const remoteSeen = normalizeSeen(remote?.config.seen);
+  if (Object.keys(remoteSeen).length > 0) {
+    await mergeSeenProcesses(remoteSeen);
+    await applySeenProcesses(remoteSeen);
+  }
+  const seen = mergeSeenMaps(snapshot.seen ?? {}, remoteSeen);
+  if (meta.updatedAt !== 0 || !remote) return { ...snapshot, seen };
 
   const localRules = snapshot.rules;
   const remoteRules = remote.config.rules;
@@ -400,6 +442,7 @@ async function mergeSnapshotForPush(client: TrelloClient): Promise<RemoteConfig>
     rules: useRemoteRules ? remoteRules : snapshot.rules,
     settings: { ...remote.config.settings, ...nonEmptySettings(snapshot.settings) },
     templates: useRemoteTemplates ? remoteTemplates : snapshot.templates,
+    seen,
   };
 
   if (useRemoteRules) await saveRules(remoteRules as Rule[]);
@@ -459,6 +502,12 @@ async function applyRemote(config: RemoteConfig): Promise<void> {
     if (typeof value === 'string') patch[key] = value;
   }
   if (Object.keys(patch).length > 0) await saveSettings(patch);
+  const remoteSeen = normalizeSeen(config.seen);
+  if (Object.keys(remoteSeen).length > 0) {
+    await mergeSeenProcesses(remoteSeen);
+    const changed = await applySeenProcesses(remoteSeen);
+    if (changed) await markSyncChanged();
+  }
 }
 
 async function pushConfig(

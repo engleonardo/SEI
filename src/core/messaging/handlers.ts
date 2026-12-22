@@ -124,6 +124,13 @@ async function handleProcessesUpsert(payload: ProcessUpsertPayload) {
       rulesFailed = result.pending.length;
     }
   }
+  const sawProcess = payload.processes.some(
+    (item) => item.acknowledged === true || item.unread === false,
+  );
+  if (sawProcess && result.updated > 0) {
+    const settings = await getSettings();
+    if (!settings.skipTrello) queueConfigSync();
+  }
   return { updated: result.updated, total: result.total, rulesApplied, rulesFailed };
 }
 

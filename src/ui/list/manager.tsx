@@ -1,4 +1,5 @@
 import type { Root } from 'react-dom/client';
+import { browser } from 'wxt/browser';
 import type { SeiProcessRow } from '../../core/domain/types';
 import { normalizeProcessNumber } from '../../core/domain/process';
 import { findCommandBar, findProcessRows, findProcessTable, parseTooltip } from '../../core/sei/rows';
@@ -104,6 +105,9 @@ export class ListManager {
   private catalogTimer: number | null = null;
   private catalogSignature = '';
   private catalogPendingSignature = '';
+  /** Processos cuja novidade atual já foi vista (em qualquer navegador). */
+  private acknowledged = new Set<string>();
+  private unwatchProcesses: (() => void) | null = null;
   private mediaQuery: MediaQueryList | null = null;
   private onMediaChange: (() => void) | null = null;
   private destroyed = false;
@@ -122,6 +126,8 @@ export class ListManager {
     this.mountToolbar();
     this.prepareTable();
     this.unsubscribe = listStore.subscribe(() => this.scheduleSync());
+    this.watchAcknowledged();
+    void this.loadAcknowledged();
     this.unwatchSettings = watchSettings((next) => {
       setThemePreference(next.theme);
       const theme = effectiveTheme();
@@ -183,6 +189,7 @@ export class ListManager {
     if (this.keyHandler) document.removeEventListener('keydown', this.keyHandler);
     this.unsubscribe?.();
     this.unwatchSettings?.();
+    this.unwatchProcesses?.();
     if (this.mediaQuery && this.onMediaChange) {
       if (typeof this.mediaQuery.removeEventListener === 'function') {
         this.mediaQuery.removeEventListener('change', this.onMediaChange);
@@ -210,6 +217,47 @@ export class ListManager {
 
     this.toolbarRoot?.unmount();
     this.toolbarHost?.remove();
+  }
+
+  private watchAcknowledged(): void {
+    const onChanged = browser.storage?.onChanged;
+    if (!onChanged) return;
+    const listener = (
+      changes: Record<string, unknown>,
+      areaName: string,
+    ) => {
+      if (areaName !== 'local') return;
+      if (Object.keys(changes).some((key) => key.startsWith('sei-flow:processes:'))) {
+        void this.loadAcknowledged();
+      }
+    };
+    onChanged.addListener(listener);
+    this.unwatchProcesses = () => onChanged.removeListener(listener);
+  }
+
+  private async loadAcknowledged(): Promise<void> {
+    if (this.destroyed) return;
+    try {
+      const records = await callRpc('processes:list', undefined);
+      const next = new Set(
+        records
+          .filter((record) => record.unread && record.acknowledged)
+          .map((record) => record.number),
+      );
+      const changed =
+        next.size !== this.acknowledged.size ||
+        Array.from(next).some((number) => !this.acknowledged.has(number));
+      if (!changed) return;
+      this.acknowledged = next;
+      this.scheduleReconcile();
+    } catch {
+      // Sem o catálogo a lista continua usando o destaque do próprio SEI.
+    }
+  }
+
+  /** Destaque pintado pela extensão: some quando o processo já foi visto. */
+  private paintedHighlight(processNumber: string, sourceHighlight: boolean): boolean {
+    return sourceHighlight && !this.acknowledged.has(processNumber);
   }
 
   private watchMediaTheme(): void {
@@ -443,12 +491,14 @@ export class ListManager {
     ) {
       const processChanged = existing.processNumber !== info.processNumber;
       const specificationChanged = existing.specification !== info.specification;
+      const nextHighlight = this.paintedHighlight(info.processNumber, info.highlight);
+      const highlightChanged = existing.highlight !== nextHighlight;
       existing.processNumber = info.processNumber;
       existing.specification = info.specification;
       existing.url = info.url;
       existing.anchor = info.anchor;
-      existing.highlight = info.highlight;
-      if (processChanged || specificationChanged) {
+      existing.highlight = nextHighlight;
+      if (processChanged || specificationChanged || highlightChanged) {
         existing.actionRoot.render(
           <RowAction
             processNumber={existing.processNumber}
@@ -495,7 +545,7 @@ export class ListManager {
       <RowAction
         processNumber={info.processNumber}
         specification={info.specification}
-        highlight={info.highlight}
+        highlight={this.paintedHighlight(info.processNumber, info.highlight)}
       />,
     );
 
@@ -535,7 +585,7 @@ export class ListManager {
       processNumber: info.processNumber,
       specification: info.specification,
       url: info.url,
-      highlight: info.highlight,
+      highlight: this.paintedHighlight(info.processNumber, info.highlight),
       actionHost: action.host,
       actionRoot,
       cardRow,
@@ -561,7 +611,10 @@ export class ListManager {
         state.filters,
       );
 
-      const highlight = isHighlighted(entry.row, entry.anchor);
+      const highlight = this.paintedHighlight(
+        entry.processNumber,
+        isHighlighted(entry.row, entry.anchor),
+      );
       if (highlight !== entry.highlight) {
         entry.highlight = highlight;
         entry.actionRoot.render(

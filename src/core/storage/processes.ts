@@ -3,7 +3,9 @@ import { normalizeProcessNumber } from '../domain/process';
 import { normalizeOrigin } from './settings';
 
 const PROCESSES_KEY = 'sei-flow:processes:v1';
+const SEEN_KEY = 'sei-flow:seen:v1';
 const MAX_PROCESSES = 4000;
+const MAX_SEEN = 400;
 
 export interface ProcessRecord {
   number: string;
@@ -16,6 +18,8 @@ export interface ProcessRecord {
   acknowledged?: boolean;
   /** Regras de "processo atualizado" já avaliadas para a novidade atual. */
   seiRuleHandled?: boolean;
+  /** Quando a novidade atual começou (para saber se a ciência de outro navegador vale). */
+  unreadSince?: number;
   updatedAt: number;
 }
 
@@ -43,6 +47,10 @@ function sanitizeRecord(value: unknown, fallbackNumber?: string): ProcessRecord 
     unread: Boolean(raw.unread),
     acknowledged: Boolean(raw.acknowledged),
     seiRuleHandled: Boolean(raw.seiRuleHandled),
+    unreadSince:
+      typeof raw.unreadSince === 'number' && Number.isFinite(raw.unreadSince)
+        ? raw.unreadSince
+        : undefined,
     updatedAt:
       typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
         ? raw.updatedAt
@@ -79,6 +87,7 @@ export async function upsertProcessRecords(
   const now = Date.now();
   const unread: string[] = [];
   const pending: string[] = [];
+  const newlySeen: string[] = [];
 
   for (const input of records) {
     const sanitized = sanitizeRecord({ ...input, updatedAt: now }, input.number);
@@ -102,6 +111,11 @@ export async function upsertProcessRecords(
         ? false
         : (previous?.seiRuleHandled ?? false);
 
+    const unreadSince = sourceTransition
+      ? now
+      : input.unread === false || !sourceUnread
+        ? undefined
+        : (previous?.unreadSince ?? previous?.updatedAt ?? now);
     const next: ProcessRecord = {
       ...previous,
       ...sanitized,
@@ -111,12 +125,19 @@ export async function upsertProcessRecords(
       // A regra roda uma vez por novidade, mesmo que ela tenha sido detectada
       // tarde (ex.: extensão fechada no momento da atualização).
       seiRuleHandled,
+      unreadSince,
       specification: sanitized.specification || previous?.specification || '',
       processType: sanitized.processType || previous?.processType || '',
       url: sanitized.url || previous?.url || '',
       origin: sanitized.origin || previous?.origin || '',
     };
     if (next.unread && !next.seiRuleHandled) pending.push(next.number);
+    if (
+      (input.acknowledged === true && !previous?.acknowledged) ||
+      (input.unread === false && previous?.acknowledged)
+    ) {
+      newlySeen.push(next.number);
+    }
     if (
       previous &&
       previous.specification === next.specification &&
@@ -150,7 +171,82 @@ export async function upsertProcessRecords(
     }
   }
 
+  if (newlySeen.length > 0) {
+    await mergeSeenProcesses(
+      Object.fromEntries(newlySeen.map((number) => [number, now])),
+    );
+  }
+
   return { updated, total: Object.keys(catalog).length, unread, pending };
+}
+
+/** Processos já vistos, por navegador conta, usados para sincronizar a ciência. */
+export async function getSeenProcesses(): Promise<Record<string, number>> {
+  try {
+    const stored = await browser.storage.local.get(SEEN_KEY);
+    const value = stored[SEEN_KEY];
+    if (!value || typeof value !== 'object') return {};
+    const result: Record<string, number> = {};
+    for (const [number, at] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof at === 'number' && Number.isFinite(at)) result[number] = at;
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+/** Une o mapa recebido ao local, mantendo o horário mais recente de cada processo. */
+export async function mergeSeenProcesses(
+  incoming: Record<string, number>,
+): Promise<Record<string, number>> {
+  const current = await getSeenProcesses();
+  let changed = false;
+  for (const [number, at] of Object.entries(incoming)) {
+    if (typeof at !== 'number' || !Number.isFinite(at)) continue;
+    if (!current[number] || at > current[number]) {
+      current[number] = at;
+      changed = true;
+    }
+  }
+  if (!changed) return current;
+  const trimmed = Object.fromEntries(
+    Object.entries(current)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, MAX_SEEN),
+  );
+  try {
+    await browser.storage.local.set({ [SEEN_KEY]: trimmed });
+  } catch {
+    // seen é só para sincronizar ciência; falhas não quebram o uso local
+  }
+  return trimmed;
+}
+
+/**
+ * Aplica a ciência vinda de outro navegador. Só marca como visto o processo
+ * cuja novidade atual começou antes (ou no mesmo instante) da ciência remota;
+ * assim uma novidade nova depois disso continua aparecendo.
+ */
+export async function applySeenProcesses(seen: Record<string, number>): Promise<boolean> {
+  const catalog = await getProcessCatalog();
+  let changed = false;
+  for (const [number, at] of Object.entries(seen)) {
+    const record = catalog[number];
+    if (!record || !record.unread || record.acknowledged) continue;
+    const since = record.unreadSince ?? record.updatedAt ?? 0;
+    if (at >= since) {
+      catalog[number] = { ...record, acknowledged: true };
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  try {
+    await browser.storage.local.set({ [PROCESSES_KEY]: catalog });
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -183,6 +279,6 @@ export async function markSeiRulesHandled(numbers: string[]): Promise<void> {
 }
 
 export async function clearProcesses(): Promise<void> {
-  await browser.storage.local.remove(PROCESSES_KEY);
+  await browser.storage.local.remove([PROCESSES_KEY, SEEN_KEY]);
 }
 

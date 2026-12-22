@@ -422,7 +422,12 @@ export class TrelloRepository {
     if (fresh) {
       return this.runFresh(async () => {
         try {
-          const cards = await load();
+          const known =
+            (await cacheGet<TrelloCard[]>(
+              `process:${process}`,
+              Number.POSITIVE_INFINITY,
+            )) ?? [];
+          const cards = await this.recoverProcessCards(process, known, await load());
           await this.refreshBoardLabels(cards);
           const synced = await this.reconcile(cards, false);
           await cacheSet(`process:${process}`, synced);
@@ -567,6 +572,7 @@ export class TrelloRepository {
       toListId: created.idList,
     });
     await mergeSyncSnapshot([created]);
+    await this.rememberProcessCards([created]);
 
     return created;
   }
@@ -619,6 +625,7 @@ export class TrelloRepository {
 
     if (event) updated = await this.runRules(updated, event);
     await mergeSyncSnapshot([updated]);
+    await this.rememberProcessCards([updated]);
     return updated;
   }
 
@@ -1488,9 +1495,16 @@ export class TrelloRepository {
   }
 
   async deleteCard(cardId: string): Promise<void> {
+    let links: string[] = [];
+    try {
+      links = (await this.getCard(cardId, false)).links;
+    } catch {
+      links = [];
+    }
     await this.client.delete(`/cards/${cardId}`);
     await this.invalidateCardCaches();
     await forgetCards([cardId]);
+    if (links.length > 0) await this.forgetCardFromAllProcesses(cardId, links);
   }
 
   async linkCards(cardIds: string[], processNumber: string): Promise<BulkLinkResult[]> {
@@ -1516,9 +1530,11 @@ export class TrelloRepository {
     });
 
     await this.invalidateCardCaches();
-    await mergeSyncSnapshot(
-      results.map((result) => result.card).filter((card): card is TrelloCard => Boolean(card)),
-    );
+    const linkedCards = results
+      .map((result) => result.card)
+      .filter((card): card is TrelloCard => Boolean(card));
+    await mergeSyncSnapshot(linkedCards);
+    await this.rememberProcessCards(linkedCards);
     return results;
   }
 
@@ -1558,9 +1574,11 @@ export class TrelloRepository {
     });
 
     await this.invalidateCardCaches();
-    await mergeSyncSnapshot(
-      results.map((result) => result.card).filter((card): card is TrelloCard => Boolean(card)),
-    );
+    const linkedCards = results
+      .map((result) => result.card)
+      .filter((card): card is TrelloCard => Boolean(card));
+    await mergeSyncSnapshot(linkedCards);
+    await this.rememberProcessCards(linkedCards);
     return results;
   }
 
@@ -1573,6 +1591,8 @@ export class TrelloRepository {
     await this.invalidateCardCaches();
     const updated = await this.getCard(cardId, true);
     await mergeSyncSnapshot([updated]);
+    await this.forgetCardFromProcess(cardId, processNumber);
+    await this.rememberProcessCards([updated]);
     return updated;
   }
 
@@ -1955,11 +1975,81 @@ export class TrelloRepository {
   private async invalidateCardCaches(): Promise<void> {
     await Promise.all([
       cacheDeleteByPrefix('card:'),
-      cacheDeleteByPrefix('process:'),
       cacheDeleteByPrefix('all-linked'),
       cacheDeleteByPrefix('boardcards:'),
       cacheDeleteByPrefix('search:'),
       cacheDeleteByPrefix('checklists:'),
     ]);
+  }
+
+  /**
+   * Guarda os cartões no cache de cada processo vinculado. Assim um cartão
+   * criado ou vinculado em quadro secundário aparece na próxima abertura do
+   * painel sem depender da indexação da busca do Trello.
+   */
+  private async rememberProcessCards(cards: TrelloCard[]): Promise<void> {
+    const byProcess = new Map<string, TrelloCard[]>();
+    for (const card of cards) {
+      for (const link of card.links) {
+        const process = sanitizeProcessForQuery(link);
+        if (!process) continue;
+        const list = byProcess.get(process) ?? [];
+        list.push(card);
+        byProcess.set(process, list);
+      }
+    }
+    await Promise.all(
+      Array.from(byProcess.entries()).map(async ([process, list]) => {
+        const key = `process:${process}`;
+        const existing =
+          (await cacheGet<TrelloCard[]>(key, Number.POSITIVE_INFINITY)) ?? [];
+        await cacheSet(key, mergeById(existing, list));
+      }),
+    );
+  }
+
+  private async forgetCardFromProcess(cardId: string, processNumber: string): Promise<void> {
+    const process = sanitizeProcessForQuery(processNumber);
+    if (!process) return;
+    const key = `process:${process}`;
+    const existing = await cacheGet<TrelloCard[]>(key, Number.POSITIVE_INFINITY);
+    if (!existing) return;
+    await cacheSet(
+      key,
+      existing.filter((card) => card.id !== cardId),
+    );
+  }
+
+  private async forgetCardFromAllProcesses(cardId: string, links: string[]): Promise<void> {
+    await Promise.all(links.map((link) => this.forgetCardFromProcess(cardId, link)));
+  }
+
+  /**
+   * Cartões já conhecidos deste processo que a leitura nova não trouxe (por
+   * exemplo, porque a busca do Trello ainda não indexou um quadro secundário).
+   * Reconferimos cada um pelo ID e mantemos os que continuam vinculados.
+   */
+  private async recoverProcessCards(
+    process: string,
+    known: TrelloCard[],
+    current: TrelloCard[],
+  ): Promise<TrelloCard[]> {
+    const seen = new Set(current.map((card) => card.id));
+    const missing = known.filter((card) => !seen.has(card.id));
+    if (missing.length === 0) return current;
+    const recovered = await Promise.all(
+      missing.map(async (card) => {
+        try {
+          const freshCard = await this.getCard(card.id, true);
+          return freshCard.links.includes(process) ? freshCard : null;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    return mergeById(
+      current,
+      recovered.filter((card): card is TrelloCard => Boolean(card)),
+    );
   }
 }
