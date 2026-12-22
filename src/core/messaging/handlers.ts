@@ -23,6 +23,7 @@ import {
   type TargetBoardInfo,
 } from '../transfer/import-rules';
 import type { Rule } from '../domain/rules';
+import type { Settings } from '../domain/types';
 import {
   clearProcesses,
   listProcessRecords,
@@ -142,11 +143,28 @@ async function handleProcessesUpsert(payload: ProcessUpsertPayload) {
   return { updated: result.updated, total: result.total, rulesApplied, rulesFailed };
 }
 
+/** Há credenciais utilizáveis (OAuth ou APP-KEY/TOKEN manual). */
+async function hasTrelloCredentials(): Promise<boolean> {
+  try {
+    const credentials = (await loadTrelloCredentials()) as {
+      accessToken?: string | null;
+      key?: string | null;
+      token?: string | null;
+    };
+    return Boolean(
+      credentials &&
+        ((credentials.accessToken ?? '').trim() || (credentials.key ?? '').trim()),
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Fotografia de quadros/listas/etiquetas usados pelas regras para o backup. */
 async function buildBackupCatalog(rules: Rule[] | undefined): Promise<BackupCatalog | undefined> {
   try {
     const settings = await getSettings();
-    if (settings.skipTrello || !settings.appKey || !settings.appToken) return undefined;
+    if (settings.skipTrello || !(await hasTrelloCredentials())) return undefined;
     const boards = await repository.getBoards(true);
     const wanted = new Set<string>();
     if (settings.defaultBoardId) wanted.add(settings.defaultBoardId);
@@ -367,7 +385,7 @@ const handlers = {
   'settings:export': async ({ includeCredentials, includeRules }) => {
     const backup = await exportBackup(includeCredentials, includeRules);
     const settings = await getSettings();
-    if (!settings.skipTrello && settings.appKey && settings.appToken) {
+    if (!settings.skipTrello && (await hasTrelloCredentials())) {
       const catalog = await buildBackupCatalog(includeRules ? backup.rules : undefined);
       if (catalog) backup.catalog = catalog;
     }
@@ -376,9 +394,13 @@ const handlers = {
 
   'settings:import': async ({ data, importRules, strategy }) => {
     let result;
-    const payload = data as { rules?: Rule[]; catalog?: BackupCatalog } | null;
+    const payload = data as {
+      rules?: Rule[];
+      catalog?: BackupCatalog;
+      settings?: Partial<Settings>;
+    } | null;
     const current = await getSettings();
-    const connected = !current.skipTrello && Boolean(current.appKey && current.appToken);
+    const connected = !current.skipTrello && (await hasTrelloCredentials());
     if (
       importRules !== false &&
       Array.isArray(payload?.rules) &&
@@ -395,7 +417,84 @@ const handlers = {
           mode,
           catalogOps,
         );
-        const imported = await importBackup(data, {
+        // Reaponta o destino padrão do backup para o quadro/lista equivalentes no destino.
+        const incomingSettings = payload.settings ?? {};
+        const sourceDefaultBoard =
+          payload.catalog.boards.find(
+            (board) => board.id === incomingSettings.defaultBoardId,
+          ) ??
+          (incomingSettings.defaultBoardName
+            ? payload.catalog.boards.find(
+                (board) =>
+                  normalizeCatalogName(board.name) ===
+                  normalizeCatalogName(incomingSettings.defaultBoardName),
+              )
+            : undefined);
+        const defaultBoardName =
+          sourceDefaultBoard?.name ?? incomingSettings.defaultBoardName ?? '';
+        let targetBoard = defaultBoardName
+          ? targetBoards.find(
+              (board) =>
+                normalizeCatalogName(board.name) === normalizeCatalogName(defaultBoardName),
+            )
+          : undefined;
+        if (!targetBoard && sourceDefaultBoard && mode === 'create') {
+          try {
+            const created = await catalogOps.createBoard(sourceDefaultBoard.name);
+            targetBoard = { id: created.id, name: created.name, lists: [], labels: [] };
+            targetBoards.push(targetBoard);
+            for (const list of sourceDefaultBoard.lists ?? []) {
+              try {
+                const createdList = await catalogOps.createList(targetBoard.id, list.name);
+                targetBoard.lists.push(createdList);
+              } catch {
+                // segue com as listas criadas
+              }
+            }
+          } catch {
+            targetBoard = undefined;
+          }
+        }
+        const sourceDefaultList =
+          sourceDefaultBoard?.lists?.find(
+            (list) => list.id === incomingSettings.defaultListId,
+          ) ??
+          sourceDefaultBoard?.lists?.find(
+            (list) =>
+              normalizeCatalogName(list.name) ===
+              normalizeCatalogName(incomingSettings.defaultListName ?? ''),
+          );
+        const defaultListName =
+          sourceDefaultList?.name ?? incomingSettings.defaultListName ?? '';
+        let targetList = targetBoard
+          ? targetBoard.lists.find(
+              (list) =>
+                normalizeCatalogName(list.name) === normalizeCatalogName(defaultListName),
+            )
+          : undefined;
+        if (targetBoard && !targetList && defaultListName && mode === 'create') {
+          try {
+            const createdList = await catalogOps.createList(targetBoard.id, defaultListName);
+            targetBoard.lists.push(createdList);
+            targetList = createdList;
+          } catch {
+            targetList = undefined;
+          }
+        }
+        const settingsForImport: Partial<Settings> = targetBoard
+          ? {
+              ...incomingSettings,
+              defaultBoardId: targetBoard.id,
+              defaultBoardName: targetBoard.name,
+              defaultListId: targetList?.id ?? '',
+              defaultListName: targetList?.name ?? '',
+            }
+          : incomingSettings;
+        const importData = {
+          ...(data as Record<string, unknown>),
+          settings: settingsForImport,
+        };
+        const imported = await importBackup(importData, {
           importRules,
           rulesOverride: mapped.rules,
         });

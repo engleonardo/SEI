@@ -442,17 +442,37 @@ async function mergeSnapshotForPush(client: TrelloClient): Promise<RemoteConfig>
     : [];
   const useRemoteTemplates = localTemplates.length === 0 && remoteTemplates.length > 0;
 
+  const localSettings = nonEmptySettings(snapshot.settings);
+  const remoteSettings = remote.config.settings ?? {};
+  // Navegador novo (meta 0): cores padrão/vazias não podem apagar as cores reais do remoto.
+  if (
+    localSettings.boardColors &&
+    Object.keys(localSettings.boardColors).length === 0 &&
+    remoteSettings.boardColors &&
+    Object.keys(remoteSettings.boardColors).length > 0
+  ) {
+    delete localSettings.boardColors;
+  }
+  if (
+    localSettings.boardColorCards === false &&
+    typeof remoteSettings.boardColorCards === 'boolean'
+  ) {
+    delete localSettings.boardColorCards;
+  }
   const merged: RemoteConfig = {
     v: 1,
     updatedAt: Date.now(),
     rules: useRemoteRules ? remoteRules : snapshot.rules,
-    settings: { ...remote.config.settings, ...nonEmptySettings(snapshot.settings) },
+    settings: { ...remoteSettings, ...localSettings },
     templates: useRemoteTemplates ? remoteTemplates : snapshot.templates,
     seen,
   };
 
   if (useRemoteRules) await saveRules(remoteRules as Rule[]);
   if (useRemoteTemplates) await replaceChecklistTemplates(remoteTemplates);
+  // Preserva localmente o que veio do remoto (ex.: cores dos quadros) para o
+  // próximo push deste navegador não apagar a configuração real.
+  await saveSettings(merged.settings ?? {});
   if (useRemoteRules || useRemoteTemplates) await markSyncChanged();
   return merged;
 }
@@ -662,7 +682,9 @@ async function pushSeenConfigNow(): Promise<void> {
     };
     const info = await writeRemote(client, next);
     const meta = await readMeta();
-    await writeMeta({ ...meta, ...info, updatedAt: next.updatedAt, lastAttemptAt: Date.now() });
+    // Mantém o updatedAt local: este navegador ainda precisa puxar a configuração
+    // remota (regras/destino/cores) na próxima sincronização, só a ciência foi enviada.
+    await writeMeta({ ...meta, ...info, lastAttemptAt: Date.now() });
   });
 }
 

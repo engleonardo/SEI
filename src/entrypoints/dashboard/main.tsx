@@ -1772,7 +1772,12 @@ function Dashboard() {
 
       <footer className="sdo-footer">
         <span>SEI Flow · painel de controle · Desenvolvido por Engenheiro Leonardo Almeida de Oliveira</span>
-        <span className="sdo-footer__links">Sem coleta de dados · suporte em Opções → Diagnóstico</span>
+        <span className="sdo-footer__links">
+          Sem coleta de dados · suporte em Opções → Diagnóstico ·{' '}
+          <a href="https://engleonardo.github.io/SEI/manual/" target="_blank" rel="noreferrer">
+            Manual do usuário
+          </a>
+        </span>
       </footer>
 
       {showCreate && (

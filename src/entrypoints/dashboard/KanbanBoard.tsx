@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { useBoardColors } from '../../ui/board-colors';
 import {
   DndContext,
   DragOverlay,
@@ -187,6 +188,9 @@ function KanbanColumn({
     id: `column:${group.key}`,
     data: { listId },
   });
+  const boardColors = useBoardColors();
+  const columnBoardId = boardIdFromGroup(group) || group.cards[0]?.idBoard || '';
+  const columnDotColor = boardColors.colors[columnBoardId];
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(group.title);
   const [titleBusy, setTitleBusy] = useState(false);
@@ -217,7 +221,10 @@ function KanbanColumn({
       aria-label={`Coluna ${group.title}`}
     >
       <header className="sdo-kanban-column__head">
-        <span className="sdo-kanban-column__dot" />
+        <span
+          className="sdo-kanban-column__dot"
+          style={columnDotColor ? { background: columnDotColor, color: columnDotColor } : undefined}
+        />
         {editingTitle ? (
           <input
             className="sdo-kanban-column__title-input"

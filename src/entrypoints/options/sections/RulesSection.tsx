@@ -226,7 +226,7 @@ export function RulesSection({
   const matchesActiveBoard = (rule: Rule) =>
     activeBoardId === UNASSIGNED_BOARD ? !rule.boardId : rule.boardId === activeBoardId;
 
-  const visibleRules = useMemo(
+  const boardRules = useMemo(
     () =>
       rules.filter((rule) =>
         activeBoardId === UNASSIGNED_BOARD ? !rule.boardId : rule.boardId === activeBoardId,
@@ -485,10 +485,10 @@ export function RulesSection({
   };
 
   const moveRule = (ruleId: string, direction: -1 | 1) => {
-    const index = visibleRules.findIndex((rule) => rule.id === ruleId);
+    const index = boardRules.findIndex((rule) => rule.id === ruleId);
     const target = index + direction;
-    if (index < 0 || target < 0 || target >= visibleRules.length) return;
-    const reordered = [...visibleRules];
+    if (index < 0 || target < 0 || target >= boardRules.length) return;
+    const reordered = [...boardRules];
     const [moved] = reordered.splice(index, 1);
     if (!moved) return;
     reordered.splice(target, 0, moved);
@@ -510,6 +510,8 @@ export function RulesSection({
     };
     const next = [...rules];
     next.splice(index + 1, 0, copy);
+    setRuleSearch('');
+    setRuleStatus('all');
     persist(next, 'Regra duplicada. Ajuste e ative quando quiser.');
   };
 
@@ -521,6 +523,9 @@ export function RulesSection({
       actions: [],
       trigger: { type: 'completed' },
     });
+    setRuleSearch('');
+    setRuleStatus('all');
+    setRuleSort('order');
     setDraftRuleId(draft.id);
     persist([...rules, draft], 'Regra criada. Escolha o gatilho e as ações.');
   };
@@ -700,8 +705,77 @@ export function RulesSection({
     updateRule(rule.id, { enabled: !rule.enabled });
   };
 
-  const boardLists = (boardId: string) => lists[boardId] ?? [];
-  const boardLabels = (boardId: string) => labels[boardId] ?? [];
+  const boardLists = useCallback((boardId: string) => lists[boardId] ?? [], [lists]);
+  const boardLabels = useCallback((boardId: string) => labels[boardId] ?? [], [labels]);
+
+  const [ruleSearch, setRuleSearch] = useState('');
+  const [ruleStatus, setRuleStatus] = useState<'all' | 'on' | 'off'>('all');
+  const [ruleSort, setRuleSort] = useState<'order' | 'name' | 'enabled' | 'trigger'>('order');
+  const [ruleGroup, setRuleGroup] = useState<'none' | 'trigger'>('none');
+
+  const visibleRules = useMemo(() => {
+    const query = ruleSearch.trim().toLowerCase();
+    const filtered = boardRules.filter((rule) => {
+      if (ruleStatus === 'on' && !rule.enabled) return false;
+      if (ruleStatus === 'off' && rule.enabled) return false;
+      if (!query) return true;
+      const listName = (id: string | undefined) =>
+        id ? (boardLists(rule.boardId).find((list) => list.id === id)?.name ?? '') : '';
+      const labelName = (id: string) =>
+        boardLabels(rule.boardId).find((label) => label.id === id)?.name ?? '';
+      const parts = [
+        rule.name,
+        RULE_TRIGGER_LABELS[rule.trigger.type] ?? '',
+        ...rule.actions.map((action) => RULE_ACTION_LABELS[action.type] ?? ''),
+        ...(rule.trigger.labelIds ?? []).map(labelName),
+        ...(rule.trigger.excludeLabelIds ?? []).map(labelName),
+        ...rule.actions.map((action) =>
+          action.type === 'moveToList' ? listName(action.listId) : '',
+        ),
+        ...rule.actions.map((action) =>
+          action.type === 'addLabel' || action.type === 'removeLabel' ? action.labelName ?? '' : '',
+        ),
+        rule.trigger.type === 'enterList' ? listName(rule.trigger.listId) : '',
+      ];
+      return parts.some((part) => part.toLowerCase().includes(query));
+    });
+    const sorted = [...filtered];
+    if (ruleSort === 'name') sorted.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
+    else if (ruleSort === 'enabled') sorted.sort((a, b) => Number(b.enabled) - Number(a.enabled));
+    else if (ruleSort === 'trigger') {
+      const order: RuleTriggerType[] = ['created', 'completed', 'enterList', 'enterAnyList', 'seiUpdated'];
+      sorted.sort((a, b) => order.indexOf(a.trigger.type) - order.indexOf(b.trigger.type));
+    }
+    return sorted;
+  }, [boardRules, boardLists, boardLabels, ruleSearch, ruleStatus, ruleSort]);
+
+  const flatRuleItems = useMemo(() => {
+    const items: Array<{ key: string; title?: string; count?: number; rule?: Rule }> = [];
+    if (ruleGroup === 'trigger') {
+      const order: RuleTriggerType[] = ['created', 'completed', 'enterList', 'enterAnyList', 'seiUpdated'];
+      const groups = new Map<RuleTriggerType, Rule[]>();
+      for (const type of order) groups.set(type, []);
+      for (const rule of visibleRules) groups.get(rule.trigger.type)?.push(rule);
+      for (const [type, list] of groups) {
+        if (list.length === 0) continue;
+        items.push({
+          key: `group-${type}`,
+          title: RULE_TRIGGER_LABELS[type] ?? type,
+          count: list.length,
+        });
+        for (const rule of list) items.push({ key: rule.id, rule });
+      }
+      return items;
+    }
+    for (const rule of visibleRules) items.push({ key: rule.id, rule });
+    return items;
+  }, [visibleRules, ruleGroup]);
+
+  const hasRuleFilters = ruleSearch.trim().length > 0 || ruleStatus !== 'all';
+  const clearRuleFilters = () => {
+    setRuleSearch('');
+    setRuleStatus('all');
+  };
 
   const createRuleLabel = async (
     boardId: string,
@@ -764,7 +838,7 @@ export function RulesSection({
               <Icon name="copy" size={14} />
               Copiar regras
             </button>
-            <span className="sfo-hint">Backup completo (configurações + regras) em Opções → Backup.</span>
+            <span className="sfo-hint">Backup completo (configurações + regras) em Opções → Backup e importação.</span>
             <span className={`sfo-rules-save${saveState === 'error' ? ' sfo-rules-save--error' : ''}`}>
               {saveState === 'saving' ? (
                 <Spinner />
@@ -851,6 +925,76 @@ export function RulesSection({
           </button>
         </div>
 
+        {boardRules.length > 0 && (
+          <div className="sfo-rules-tools">
+            <div className="sfo-rules-tools__search">
+              <Icon name="search" size={13} />
+              <input
+                className="sfo-input"
+                placeholder="Buscar por nome, gatilho, lista ou etiqueta"
+                value={ruleSearch}
+                onChange={(event) => setRuleSearch(event.target.value)}
+                aria-label="Buscar regras"
+              />
+            </div>
+            <div className="sfo-rules-tools__chips" role="group" aria-label="Filtrar regras por situação">
+              {(
+                [
+                  ['all', 'Todas'],
+                  ['on', 'Ativas'],
+                  ['off', 'Inativas'],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`sfo-chip${ruleStatus === value ? ' is-active' : ''}`}
+                  aria-pressed={ruleStatus === value}
+                  onClick={() => setRuleStatus(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label className="sfo-rules-tools__select">
+              <span>Ordem</span>
+              <select
+                className="sfo-select"
+                value={ruleSort}
+                onChange={(event) =>
+                  setRuleSort(event.target.value as 'order' | 'name' | 'enabled' | 'trigger')
+                }
+                aria-label="Ordenar regras"
+              >
+                <option value="order">Ordem de avaliação</option>
+                <option value="name">Nome (A-Z)</option>
+                <option value="enabled">Ativas primeiro</option>
+                <option value="trigger">Gatilho</option>
+              </select>
+            </label>
+            <label className="sfo-rules-tools__select">
+              <span>Agrupar</span>
+              <select
+                className="sfo-select"
+                value={ruleGroup}
+                onChange={(event) => setRuleGroup(event.target.value as 'none' | 'trigger')}
+                aria-label="Agrupar regras"
+              >
+                <option value="none">Sem agrupamento</option>
+                <option value="trigger">Por gatilho</option>
+              </select>
+            </label>
+            {hasRuleFilters && (
+              <button type="button" className="sfo-btn sfo-btn--sm" onClick={clearRuleFilters}>
+                Limpar filtros
+              </button>
+            )}
+            <span className="sfo-hint sfo-rules-tools__count">
+              {visibleRules.length} de {boardRules.length} regra(s)
+            </span>
+          </div>
+        )}
+
         {loading ? (
           <div className="sfo-loading">
             <Spinner />
@@ -860,11 +1004,23 @@ export function RulesSection({
           <p className="sfo-hint">
             {rules.length === 0
               ? 'Nenhuma regra configurada. Crie a primeira em “Nova regra”.'
-              : 'Nenhuma regra neste quadro. Crie uma em “Nova regra” ou troque o quadro acima.'}
+              : boardRules.length === 0
+                ? 'Nenhuma regra neste quadro. Crie uma em “Nova regra” ou troque o quadro acima.'
+                : 'Nenhuma regra corresponde aos filtros. Ajuste a busca ou limpe os filtros acima.'}
           </p>
         ) : (
           <div className="sfo-rules">
-            {visibleRules.map((rule, index) => {
+            {flatRuleItems.map((item) => {
+              if (!item.rule) {
+                return (
+                  <h3 key={item.key} className="sfo-rule-group__title">
+                    {item.title}
+                    <span>{item.count}</span>
+                  </h3>
+                );
+              }
+              const rule = item.rule;
+              const index = boardRules.findIndex((candidate) => candidate.id === rule.id);
               const issue = ruleIssue(rule);
               const stat = stats[rule.id];
               const isDraft = draftRuleId === rule.id;
@@ -939,7 +1095,7 @@ export function RulesSection({
                         type="button"
                         className="sfo-icon-btn"
                         onClick={() => moveRule(rule.id, 1)}
-                        disabled={index === visibleRules.length - 1}
+                        disabled={index === boardRules.length - 1}
                         title="Mover regra para baixo"
                         aria-label="Mover regra para baixo"
                       >
