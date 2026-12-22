@@ -2009,7 +2009,8 @@ export class TrelloRepository {
         const key = `process:${process}`;
         const existing =
           (await cacheGet<TrelloCard[]>(key, Number.POSITIVE_INFINITY)) ?? [];
-        await cacheSet(key, mergeById(existing, list));
+        // Os cartões recebidos vêm primeiro para substituir a versão antiga do cache.
+        await cacheSet(key, mergeById(list, existing));
       }),
     );
   }

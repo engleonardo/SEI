@@ -51,6 +51,7 @@ import {
   clearLocalConfigBackup,
   pushConfigNow,
   queueConfigSync,
+  queueSeenSync,
   restoreLocalConfig,
   syncConfig,
 } from '../sync/config';
@@ -136,8 +137,7 @@ async function handleProcessesUpsert(payload: ProcessUpsertPayload) {
     (item) => item.acknowledged === true || item.unread === false,
   );
   if (sawProcess && result.updated > 0) {
-    const settings = await getSettings();
-    if (!settings.skipTrello) queueConfigSync();
+    queueSeenSync();
   }
   return { updated: result.updated, total: result.total, rulesApplied, rulesFailed };
 }

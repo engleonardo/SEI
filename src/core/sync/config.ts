@@ -1,4 +1,4 @@
-import { browser } from 'wxt/browser';
+﻿import { browser } from 'wxt/browser';
 import { loadTrelloCredentials } from '../auth/credentials';
 import { defaultRules, type Rule } from '../domain/rules';
 import type { Settings } from '../domain/types';
@@ -293,9 +293,8 @@ async function localSnapshot(): Promise<RemoteConfig> {
   for (const key of DESTINATION_KEYS) {
     if (typeof settings[key] === 'string') destination[key] = settings[key] as string;
   }
-  if (settings.boardColors && Object.keys(settings.boardColors).length > 0) {
-    destination.boardColors = settings.boardColors;
-  }
+  // Sempre inclui o mapa (mesmo vazio) para que remover a última cor sincronize a remoção.
+  destination.boardColors = settings.boardColors ?? {};
   destination.boardColorCards = settings.boardColorCards === true;
   return { v: 1, updatedAt: Date.now(), rules, settings: destination, templates, seen };
 }
@@ -400,8 +399,8 @@ function nonEmptySettings(settings: Partial<Settings> | undefined): Partial<Sett
     if (typeof value === 'string' && value) target[key] = value;
   }
   if (settings?.boardColors && typeof settings.boardColors === 'object') {
-    const colors = sanitizeBoardColors(settings.boardColors);
-    if (Object.keys(colors).length > 0) result.boardColors = colors;
+    // Mapa vazio é intencional: o usuário removeu as cores e os outros navegadores devem limpar também.
+    result.boardColors = sanitizeBoardColors(settings.boardColors);
   }
   if (typeof settings?.boardColorCards === 'boolean') {
     result.boardColorCards = settings.boardColorCards;
@@ -627,6 +626,46 @@ let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingPush = false;
 
 /** Agenda um push depois de mudanças em regras/destino (debounce). */
+let seenPushTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Envia apenas o mapa de processos vistos, preservando regras/modelos/destino
+ * que outro navegador tenha gravado no remoto. Evita que abrir um processo
+ * sobrescreva uma configuração mais nova de outro navegador.
+ */
+export function queueSeenSync(): void {
+  if (seenPushTimer) clearTimeout(seenPushTimer);
+  seenPushTimer = setTimeout(() => {
+    seenPushTimer = null;
+    void pushSeenConfigNow().catch(() => undefined);
+  }, 1_500);
+}
+
+async function pushSeenConfigNow(): Promise<void> {
+  return enqueue(async () => {
+    const settings = await getSettings();
+    if (settings.skipTrello) return;
+    const client = new TrelloClient(loadTrelloCredentials);
+    const remote = await readRemote(client);
+    if (!remote) return;
+    const remoteSeen = normalizeSeen(remote.config.seen);
+    if (Object.keys(remoteSeen).length > 0) {
+      await mergeSeenProcesses(remoteSeen);
+      await applySeenProcesses(remoteSeen);
+    }
+    const localSeen = await getSeenProcesses();
+    const mergedSeen = mergeSeenMaps(remoteSeen, localSeen);
+    const next: RemoteConfig = {
+      ...remote.config,
+      updatedAt: Date.now(),
+      seen: mergedSeen,
+    };
+    const info = await writeRemote(client, next);
+    const meta = await readMeta();
+    await writeMeta({ ...meta, ...info, updatedAt: next.updatedAt, lastAttemptAt: Date.now() });
+  });
+}
+
 export function queueConfigSync(options: { immediate?: boolean } = {}): void {
   pendingPush = true;
   void markDirty().catch(() => undefined);

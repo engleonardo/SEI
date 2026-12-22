@@ -155,10 +155,6 @@ export async function mapRulesToTarget(
       result.skipped += 1;
       continue;
     }
-    if (!target) {
-      result.skipped += 1;
-      continue;
-    }
     const resolved = target;
 
     const mapListId = async (sourceListId: string | undefined): Promise<string | null | undefined> => {
