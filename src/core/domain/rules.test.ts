@@ -282,6 +282,91 @@ describe('regras', () => {
     expect(conflicts['rule-2']?.join(' ')).toMatch(/outra lista/);
   });
 
+  it('não avisa quando as regras miram etiquetas diferentes sem etiqueta em comum', () => {
+    const first = rule({
+      id: 'rule-gestante',
+      name: 'Adicional de grávidas e lactantes quando atualizado > reabre',
+      trigger: {
+        type: 'seiUpdated',
+        listId: 'list-done',
+        labelIds: ['label-adicional', 'label-gestante'],
+        labelMode: 'all',
+      },
+      actions: [
+        { type: 'reopenCard' },
+        { type: 'moveToList', listId: 'list-demandas' },
+      ],
+    });
+    const second = rule({
+      id: 'rule-judicial',
+      name: 'Judicial (Concluído e atualizado no SEI) > volta para Judicial',
+      trigger: {
+        type: 'seiUpdated',
+        listId: 'list-done',
+        labelIds: ['label-judicial'],
+        labelMode: 'any',
+      },
+      actions: [
+        { type: 'reopenCard' },
+        { type: 'moveToList', listId: 'list-judicial' },
+        { type: 'moveToTop' },
+        { type: 'clearDates' },
+        { type: 'addComment', text: 'Atualizado em {data}.' },
+      ],
+    });
+    expect(ruleConflicts([first, second])).toEqual({});
+  });
+
+  it('continua avisando quando as regras podem atingir os mesmos cartões', () => {
+    const base = {
+      id: 'rule-a',
+      name: 'A',
+      trigger: { type: 'seiUpdated' as const, listId: 'list-done' },
+      actions: [{ type: 'moveToList' as const, listId: 'list-a' }],
+    };
+    const other = rule({
+      id: 'rule-b',
+      name: 'B',
+      trigger: { type: 'seiUpdated', listId: 'list-done' },
+      actions: [{ type: 'moveToList', listId: 'list-b' }],
+    });
+
+    // Mesma etiqueta exigida nas duas.
+    const sameLabel = ruleConflicts([
+      rule({ ...base, trigger: { ...base.trigger, labelIds: ['label-x'] } }),
+      rule({ ...other, trigger: { ...other.trigger, labelIds: ['label-x'] } }),
+    ]);
+    expect(sameLabel['rule-a']?.join(' ')).toMatch(/outra lista/);
+
+    // Só uma regra tem filtro de etiqueta.
+    const oneWithoutLabel = ruleConflicts([
+      rule({ ...base, trigger: { ...base.trigger, labelIds: ['label-x'] } }),
+      other,
+    ]);
+    expect(oneWithoutLabel['rule-a']?.join(' ')).toMatch(/outra lista/);
+
+    // Etiqueta exigida por uma regra é proibida pela outra.
+    const excluded = ruleConflicts([
+      rule({ ...base, trigger: { ...base.trigger, labelIds: ['label-x'] } }),
+      rule({ ...other, trigger: { ...other.trigger, excludeLabelIds: ['label-x'] } }),
+    ]);
+    expect(excluded).toEqual({});
+
+    // Condições de prazo diferentes (atrasado x concluído) não competem.
+    const differentDue = ruleConflicts([
+      rule({ ...base, trigger: { ...base.trigger, dueState: 'overdue' } }),
+      rule({ ...other, trigger: { ...other.trigger, dueState: 'complete' } }),
+    ]);
+    expect(differentDue).toEqual({});
+
+    // Mesmo prazo: podem competir.
+    const sameDue = ruleConflicts([
+      rule({ ...base, trigger: { ...base.trigger, dueState: 'overdue' } }),
+      rule({ ...other, trigger: { ...other.trigger, dueState: 'overdue' } }),
+    ]);
+    expect(sameDue['rule-a']?.join(' ')).toMatch(/outra lista/);
+  });
+
   describe('aplicar agora', () => {
     const completedRule = rule({
       trigger: { type: 'completed' },

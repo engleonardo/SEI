@@ -307,6 +307,51 @@ export function ruleIsConfigured(rule: Rule): boolean {
   return ruleIssue(rule) === null;
 }
 
+/** A regra exige uma etiqueta que a outra proíbe? */
+function labelConditionBlocked(
+  include: Set<string>,
+  mode: 'any' | 'all',
+  excludedByOther: Set<string>,
+): boolean {
+  if (include.size === 0) return false;
+  if (mode === 'all') return Array.from(include).some((id) => excludedByOther.has(id));
+  return Array.from(include).every((id) => excludedByOther.has(id));
+}
+
+/**
+ * As condições de etiqueta e prazo das duas regras permitem que um mesmo
+ * cartão atenda às duas? Regras com filtros de etiqueta diferentes e sem
+ * etiqueta em comum miram grupos distintos de cartões e não geram aviso.
+ */
+function conditionsCanOverlap(first: Rule, second: Rule): boolean {
+  const firstInclude = new Set(first.trigger.labelIds ?? []);
+  const secondInclude = new Set(second.trigger.labelIds ?? []);
+  const firstExclude = new Set(first.trigger.excludeLabelIds ?? []);
+  const secondExclude = new Set(second.trigger.excludeLabelIds ?? []);
+  const firstMode = first.trigger.labelMode ?? 'any';
+  const secondMode = second.trigger.labelMode ?? 'any';
+
+  if (labelConditionBlocked(firstInclude, firstMode, secondExclude)) return false;
+  if (labelConditionBlocked(secondInclude, secondMode, firstExclude)) return false;
+
+  if (firstInclude.size > 0 && secondInclude.size > 0) {
+    const shared = Array.from(firstInclude).some((id) => secondInclude.has(id));
+    if (!shared) return false;
+  }
+
+  const firstDue = first.trigger.dueState ?? 'any';
+  const secondDue = second.trigger.dueState ?? 'any';
+  if (firstDue !== 'any' && secondDue !== 'any' && firstDue !== secondDue) {
+    // Prazos mutuamente exclusivos (atrasado, hoje, sem prazo ou concluído).
+    // "concluído" e "sem prazo" podem coexistir, pois a conclusão não exige data.
+    const pair = new Set([firstDue, secondDue]);
+    const completeAndNone = pair.size === 2 && pair.has('complete') && pair.has('none');
+    if (!completeAndNone) return false;
+  }
+
+  return true;
+}
+
 /**
  * Avisos de conflito entre regras que podem disputar o mesmo cartão. Não
  * bloqueia a execução: apenas orienta o usuário a revisar a ordem/condições.
@@ -328,6 +373,7 @@ export function ruleConflicts(rules: Rule[]): Record<string, string[]> {
       const firstList = first.trigger.listId ?? '';
       const secondList = second.trigger.listId ?? '';
       if (firstList && secondList && firstList !== secondList) continue;
+      if (!conditionsCanOverlap(first, second)) continue;
 
       const firstName = first.name || 'Nova regra';
       const secondName = second.name || 'Nova regra';
