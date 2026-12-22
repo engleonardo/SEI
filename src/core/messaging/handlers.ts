@@ -14,7 +14,15 @@ import {
   saveSettings,
 } from '../storage/settings';
 import { getLastActionTab, clearLastActionTab } from '../storage/last-tab';
-import { exportBackup, importBackup } from '../storage/backup';
+import { exportBackup, importBackup, type BackupCatalog } from '../storage/backup';
+import {
+  mapRulesToTarget,
+  normalizeCatalogName,
+  type CatalogOps,
+  type ImportStrategy,
+  type TargetBoardInfo,
+} from '../transfer/import-rules';
+import type { Rule } from '../domain/rules';
 import {
   clearProcesses,
   listProcessRecords,
@@ -134,6 +142,79 @@ async function handleProcessesUpsert(payload: ProcessUpsertPayload) {
   return { updated: result.updated, total: result.total, rulesApplied, rulesFailed };
 }
 
+/** Fotografia de quadros/listas/etiquetas usados pelas regras para o backup. */
+async function buildBackupCatalog(rules: Rule[] | undefined): Promise<BackupCatalog | undefined> {
+  try {
+    const settings = await getSettings();
+    if (settings.skipTrello || !settings.appKey || !settings.appToken) return undefined;
+    const boards = await repository.getBoards(true);
+    const wanted = new Set<string>();
+    if (settings.defaultBoardId) wanted.add(settings.defaultBoardId);
+    for (const boardId of Object.keys(settings.boardColors ?? {})) wanted.add(boardId);
+    for (const rule of rules ?? []) {
+      if (rule?.boardId) wanted.add(rule.boardId);
+    }
+    const selected = boards.filter((board) => wanted.has(board.id));
+    const catalog: BackupCatalog = { boards: [] };
+    for (const board of selected) {
+      const [lists, labels] = await Promise.all([
+        repository.getLists(board.id, true).catch(() => []),
+        repository.getBoardLabels(board.id, true).catch(() => []),
+      ]);
+      catalog.boards.push({
+        id: board.id,
+        name: board.name,
+        lists: lists.map((list) => ({ id: list.id, name: list.name })),
+        labels: labels.map((label) => ({
+          id: label.id,
+          name: label.name || '',
+          color: label.color ?? null,
+        })),
+      });
+    }
+    return catalog.boards.length > 0 ? catalog : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function loadTargetBoards(catalog: BackupCatalog): Promise<TargetBoardInfo[]> {
+  const boards = await repository.getBoards(true);
+  const wanted = new Set(
+    (catalog.boards ?? []).map((board) => normalizeCatalogName(board.name)).filter(Boolean),
+  );
+  const targets: TargetBoardInfo[] = [];
+  for (const board of boards) {
+    if (!wanted.has(normalizeCatalogName(board.name))) continue;
+    const [lists, labels] = await Promise.all([
+      repository.getLists(board.id, true).catch(() => []),
+      repository.getBoardLabels(board.id, true).catch(() => []),
+    ]);
+    targets.push({
+      id: board.id,
+      name: board.name,
+      lists: lists.map((list) => ({ id: list.id, name: list.name })),
+      labels: labels.map((label) => ({
+        id: label.id,
+        name: label.name || '',
+        color: label.color ?? null,
+      })),
+    });
+  }
+  return targets;
+}
+
+const catalogOps: CatalogOps = {
+  createBoard: (name) =>
+    repository.createBoard(name, false).then((board) => ({ id: board.id, name: board.name })),
+  createList: (boardId, name) =>
+    repository.createList(boardId, name).then((list) => ({ id: list.id, name: list.name })),
+  createLabel: (boardId, name, color) =>
+    repository
+      .createLabel(boardId, name, color)
+      .then((label) => ({ id: label.id, name: label.name || '', color: label.color ?? null })),
+};
+
 const handlers = {
   'settings:get': () => getSettings(),
 
@@ -181,7 +262,9 @@ const handlers = {
       ('defaultBoardId' in payload ||
         'defaultBoardName' in payload ||
         'defaultListId' in payload ||
-        'defaultListName' in payload)
+        'defaultListName' in payload ||
+        'boardColors' in payload ||
+        'boardColorCards' in payload)
     ) {
       queueConfigSync({ immediate: true });
     }
@@ -281,10 +364,54 @@ const handlers = {
     return { cleared: true as const };
   },
 
-  'settings:export': ({ includeCredentials, includeRules }) => exportBackup(includeCredentials, includeRules),
+  'settings:export': async ({ includeCredentials, includeRules }) => {
+    const backup = await exportBackup(includeCredentials, includeRules);
+    const settings = await getSettings();
+    if (!settings.skipTrello && settings.appKey && settings.appToken) {
+      const catalog = await buildBackupCatalog(includeRules ? backup.rules : undefined);
+      if (catalog) backup.catalog = catalog;
+    }
+    return backup;
+  },
 
-  'settings:import': async ({ data, importRules }) => {
-    const result = await importBackup(data, { importRules });
+  'settings:import': async ({ data, importRules, strategy }) => {
+    let result;
+    const payload = data as { rules?: Rule[]; catalog?: BackupCatalog } | null;
+    const current = await getSettings();
+    const connected = !current.skipTrello && Boolean(current.appKey && current.appToken);
+    if (
+      importRules !== false &&
+      Array.isArray(payload?.rules) &&
+      payload?.catalog &&
+      connected
+    ) {
+      try {
+        const targetBoards = await loadTargetBoards(payload.catalog);
+        const mode: ImportStrategy = strategy === 'existing' ? 'existing' : 'create';
+        const mapped = await mapRulesToTarget(
+          payload.rules,
+          payload.catalog,
+          targetBoards,
+          mode,
+          catalogOps,
+        );
+        const imported = await importBackup(data, {
+          importRules,
+          rulesOverride: mapped.rules,
+        });
+        result = {
+          ...imported,
+          rulesSkipped: mapped.skipped,
+          boardsCreated: mapped.boardsCreated,
+          listsCreated: mapped.listsCreated,
+          labelsCreated: mapped.labelsCreated,
+        };
+      } catch {
+        result = await importBackup(data, { importRules });
+      }
+    } else {
+      result = await importBackup(data, { importRules });
+    }
     // O backup antigo não deve voltar por cima da configuração importada no
     // próximo login (restoreLocalConfig).
     await clearLocalConfigBackup();
@@ -381,6 +508,10 @@ const handlers = {
     repository.createLabel(boardId, name, color),
   'trello:update-label': ({ boardId, labelId, name, color }) =>
     repository.updateLabel(boardId, labelId, { name, color }),
+  'trello:delete-label': async ({ boardId, labelId }) => {
+    await repository.deleteLabel(boardId, labelId);
+    return undefined;
+  },
   'trello:add-label': ({ cardId, labelId }) => repository.addLabelToCard(cardId, labelId),
   'trello:remove-label': ({ cardId, labelId }) => repository.removeLabelFromCard(cardId, labelId),
   'trello:checklists': ({ cardId, fresh }) => repository.getChecklists(cardId, fresh),
@@ -552,6 +683,10 @@ const demoHandlers = {
     demo.demoCreateLabel(boardId, name, color),
   'trello:update-label': ({ boardId, labelId, name, color }) =>
     demo.demoUpdateLabel(boardId, labelId, { name, color }),
+  'trello:delete-label': async ({ boardId, labelId }) => {
+    await demo.demoDeleteLabel(boardId, labelId);
+    return undefined;
+  },
   'trello:add-label': ({ cardId, labelId }) => demo.demoAddLabel(cardId, labelId),
   'trello:remove-label': ({ cardId, labelId }) => demo.demoRemoveLabel(cardId, labelId),
   'trello:attachments': ({ cardId }) => demo.demoAttachments(cardId),

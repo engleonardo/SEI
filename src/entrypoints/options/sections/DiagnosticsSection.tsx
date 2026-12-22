@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { browser } from 'wxt/browser';
 import type { Settings, TrelloBoard } from '../../../core/domain/types';
 import { callRpc, errorMessage } from '../../../core/messaging/client';
@@ -27,6 +27,25 @@ export function DiagnosticsSection({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [linking, setLinking] = useState(false);
   const [confirmLink, setConfirmLink] = useState(false);
+  const [counts, setCounts] = useState<{
+    rules: number | null;
+    templates: number | null;
+    processes: number | null;
+  }>({ rules: null, templates: null, processes: null });
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      callRpc('rules:list', undefined).then((value) => value.length).catch(() => null),
+      callRpc('checklists:templates', undefined).then((value) => value.length).catch(() => null),
+      callRpc('processes:list', undefined).then((value) => value.length).catch(() => null),
+    ]).then(([rules, templates, processes]) => {
+      if (active) setCounts({ rules, templates, processes });
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const manifest = browser.runtime.getManifest();
   const permissions = [...(manifest.permissions ?? []), ...(manifest.host_permissions ?? [])];
   const optional = [
@@ -63,7 +82,7 @@ export function DiagnosticsSection({
         text:
           result.length > 0
             ? `${result.length} candidato(s) em ${cards} cartão(ões). Confira e confirme o vínculo.`
-            : 'Nenhum cartão sem vínculo com número de processo no comentário.',
+            : 'Nenhum cartão sem vínculo com número de processo na descrição.',
       });
     } catch (cause) {
       notify({ kind: 'error', text: errorMessage(cause) });
@@ -140,6 +159,60 @@ export function DiagnosticsSection({
     return Array.from(map.values()).sort((a, b) => a.cardName.localeCompare(b.cardName, 'pt-BR'));
   }, [candidates]);
 
+  const siteDone =
+    settings.allSites ||
+    settings.autoSeiHosts ||
+    settings.activatedOrigins.length > 0;
+  const checks = [
+    {
+      ok: Boolean(settings.appKey && settings.appToken) && !settings.skipTrello,
+      label: 'Conexão com o Trello',
+      detail:
+        settings.skipTrello
+          ? 'Modo sem Trello ativo'
+          : settings.appKey && settings.appToken
+            ? 'Credenciais configuradas'
+            : 'Não conectado',
+    },
+    {
+      ok: Boolean(settings.defaultBoardId && settings.defaultListId),
+      label: 'Quadro e lista padrão',
+      detail:
+        settings.defaultBoardId && settings.defaultListId
+          ? `${settings.defaultBoardName || 'quadro'} / ${settings.defaultListName || 'lista'}`
+          : 'Destino não configurado',
+    },
+    {
+      ok: siteDone,
+      label: 'Site do SEI ativado',
+      detail: settings.allSites
+        ? 'Todos os sites'
+        : settings.activatedOrigins.length > 0
+          ? settings.activatedOrigins.join(', ')
+          : settings.autoSeiHosts
+            ? 'Sites "sei" automáticos'
+            : 'Nenhum site ativado',
+    },
+    {
+      ok: counts.rules !== null && counts.rules > 0,
+      label: 'Regras automáticas',
+      detail: counts.rules === null ? 'Não foi possível ler' : `${counts.rules} regra(s)`,
+    },
+    {
+      ok: counts.templates !== null && counts.templates > 0,
+      label: 'Modelos de checklist',
+      detail:
+        counts.templates === null ? 'Não foi possível ler' : `${counts.templates} modelo(s)`,
+    },
+    {
+      ok: counts.processes !== null && counts.processes > 0,
+      label: 'Catálogo de processos',
+      detail:
+        counts.processes === null
+          ? 'Não foi possível ler'
+          : `${counts.processes} processo(s) conhecidos`,
+    },
+  ];
   const diagnostics = [
     `SEI Flow v${manifest.version}`,
     `ID: ${browser.runtime.id}`,
@@ -147,6 +220,8 @@ export function DiagnosticsSection({
     `Quadro padrão: ${settings.defaultBoardName || '(não configurado)'}`,
     `Lista padrão: ${settings.defaultListName || '(não configurado)'}`,
     `Permissões: ${permissions.join(', ')}`,
+    `Regras: ${counts.rules ?? '?'} | Modelos: ${counts.templates ?? '?'} | Processos: ${counts.processes ?? '?'}`,
+    `Verificações: ${checks.map((check) => `${check.label}=${check.ok ? 'ok' : 'atenção'}`).join('; ')}`,
     'Callback OAuth: https://engleonardo.github.io/SEI/oauth-callback.html',
   ].join('\n');
 
@@ -161,6 +236,25 @@ export function DiagnosticsSection({
 
   return (
     <>
+      <CollapsibleCard
+        title="Verificações"
+        subtitle="Estado atual da configuração do SEI Flow neste navegador."
+        icon="check"
+        defaultOpen
+      >
+        <ul className="sfo-checks">
+          {checks.map((check) => (
+            <li key={check.label} className={check.ok ? 'is-ok' : 'is-warn'}>
+              <span className="sfo-checks__icon" aria-hidden="true">
+                <Icon name={check.ok ? 'check' : 'alert'} size={13} />
+              </span>
+              <span className="sfo-checks__label">{check.label}</span>
+              <span className="sfo-checks__detail">{check.detail}</span>
+            </li>
+          ))}
+        </ul>
+      </CollapsibleCard>
+
       <CollapsibleCard
         title="Diagnóstico técnico"
         subtitle="Versão, permissões, cache e informações para suporte."
@@ -220,7 +314,7 @@ export function DiagnosticsSection({
 
       <CollapsibleCard
         title="Vincular cartões desvinculados"
-        subtitle="Encontre cartões sem vínculo que citam um número de processo no comentário e confirme a vinculação."
+        subtitle="Encontre cartões sem vínculo que citam um número de processo na descrição e confirme a vinculação."
         icon="unlink"
       >
         <div className="sfo-grid-2">
@@ -340,7 +434,7 @@ export function DiagnosticsSection({
       {confirmLink && (
         <ConfirmDialog
           title="Vincular cartões"
-          message={`Serão vinculados ${selected.size} cartão(ões) ao processo indicado no comentário. O texto do comentário não é alterado; a tag de vínculo é adicionada no fim da descrição.`}
+          message={`Serão vinculados ${selected.size} cartão(ões) ao processo indicado na descrição. O texto do comentário não é alterado; a tag de vínculo é adicionada no fim da descrição.`}
           confirmLabel={`Vincular ${selected.size}`}
           busy={linking}
           onConfirm={() => void linkSelected()}

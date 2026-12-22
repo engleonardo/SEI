@@ -11,8 +11,12 @@ import { BrandMark } from '../../ui/BrandMark';
 import { Icon, type IconName } from '../../ui/icons';
 import { ConnectionSection } from './sections/ConnectionSection';
 import { BackupSection } from './sections/BackupSection';
+import { BoardColorsSection } from './sections/BoardColorsSection';
+import { ChecklistTemplatesPanel } from './sections/ChecklistTemplatesPanel';
 import { DestinationSection } from './sections/DestinationSection';
 import { DiagnosticsSection } from './sections/DiagnosticsSection';
+import { LabelsSection } from './sections/LabelsSection';
+import { OnboardingWizard } from './sections/OnboardingWizard';
 import { PreferencesSection } from './sections/PreferencesSection';
 import { RulesSection } from './sections/RulesSection';
 import { SetupChecklist } from './sections/SetupChecklist';
@@ -23,13 +27,29 @@ import './style.css';
 
 type Tab = 'connection' | 'destination' | 'rules' | 'sites' | 'preferences' | 'backup' | 'diagnostics';
 
-const TABS: Array<{ id: Tab; label: string; icon: IconName }> = [
+const ALL_TABS: Tab[] = [
+  'connection',
+  'destination',
+  'rules',
+  'sites',
+  'preferences',
+  'backup',
+  'diagnostics',
+];
+
+const CONNECTION_TABS: Tab[] = ['connection', 'destination', 'sites'];
+
+const SUB_TABS: Array<{ id: Tab; label: string }> = [
+  { id: 'connection', label: 'Conexão' },
+  { id: 'destination', label: 'Destino' },
+  { id: 'sites', label: 'Sites do SEI' },
+];
+
+const NAV: Array<{ id: Tab; label: string; icon: IconName }> = [
   { id: 'connection', label: 'Conexão', icon: 'settings' },
-  { id: 'destination', label: 'Destino', icon: 'board' },
   { id: 'rules', label: 'Regras', icon: 'refresh' },
-  { id: 'sites', label: 'Sites do SEI', icon: 'link' },
   { id: 'preferences', label: 'Preferências', icon: 'tag' },
-  { id: 'backup', label: 'Backup', icon: 'download' },
+  { id: 'backup', label: 'Backup e importação', icon: 'download' },
   { id: 'diagnostics', label: 'Diagnóstico', icon: 'info' },
 ];
 
@@ -55,8 +75,8 @@ const PAGE_TITLES: Record<Tab, { title: string; subtitle: string }> = {
     subtitle: 'Aparência e comportamento da interface dentro do SEI.',
   },
   backup: {
-    title: 'Backup',
-    subtitle: 'Exporte e importe configurações, regras e preferências entre navegadores.',
+    title: 'Backup e importação',
+    subtitle: 'Exporte e importe configurações, regras, cores, etiquetas e preferências.',
   },
   diagnostics: {
     title: 'Diagnóstico',
@@ -72,6 +92,7 @@ function App() {
   const [demoMode, setDemoMode] = useState(false);
   const [sitePermission, setSitePermission] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
+  const [statusLoaded, setStatusLoaded] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const noticeTimer = useRef<number | null>(null);
   const version = browser.runtime.getManifest().version;
@@ -120,6 +141,33 @@ function App() {
     }
   }, [settings, save, notify]);
 
+  const activeNav: Tab = CONNECTION_TABS.includes(tab) ? 'connection' : tab;
+  const destinationDone = Boolean(settings?.defaultBoardId && settings?.defaultListId);
+  const siteDone = Boolean(
+    settings &&
+      (settings.allSites ||
+        (settings.autoSeiHosts && sitePermission === true) ||
+        settings.activatedOrigins.length > 0),
+  );
+  const configured = Boolean(settings && connected && destinationDone && siteDone);
+  const showOnboarding = Boolean(
+    settings && statusLoaded && !demoMode && !settings.onboardingDone && !configured,
+  );
+
+  useEffect(() => {
+    if (!settings || demoMode || !configured || settings.onboardingDone) return;
+    void save({ onboardingDone: true }).catch(() => undefined);
+  }, [configured, demoMode, save, settings]);
+
+  const dismissOnboarding = useCallback(async (message?: string) => {
+    try {
+      await save({ onboardingDone: true });
+      if (message) notify({ kind: 'success', text: message });
+    } catch (cause) {
+      notify({ kind: 'error', text: errorMessage(cause) });
+    }
+  }, [notify, save]);
+
   const reloadBoards = useCallback(async (): Promise<Settings | null> => {
     try {
       // Espera o pull terminar antes de ler as configurações; assim o destino
@@ -144,6 +192,8 @@ function App() {
     } catch (cause) {
       notify({ kind: 'error', text: errorMessage(cause) });
       return null;
+    } finally {
+      setStatusLoaded(true);
     }
   }, [notify]);
 
@@ -192,12 +242,12 @@ function App() {
   useEffect(() => {
     let active = true;
     void takeOptionsTarget().then((target) => {
-      if (active && target && TABS.some((item) => item.id === target)) {
+      if (active && target && ALL_TABS.includes(target as Tab)) {
         setTab(target as Tab);
       }
     });
     const unwatch = watchOptionsTarget((target) => {
-      if (TABS.some((item) => item.id === target)) setTab(target as Tab);
+      if (ALL_TABS.includes(target as Tab)) setTab(target as Tab);
     });
     return () => {
       active = false;
@@ -264,13 +314,13 @@ function App() {
             <span className="sfo-nav__badge">abrir</span>
           </button>
           <div className="sfo-nav__sep" />
-          {TABS.map((item) => (
+          {NAV.map((item) => (
             <button
               key={item.id}
               type="button"
-              className={`sfo-nav__item ${tab === item.id ? 'sfo-nav__item--active' : ''}`}
+              className={`sfo-nav__item ${activeNav === item.id ? 'sfo-nav__item--active' : ''}`}
               onClick={() => setTab(item.id)}
-              aria-current={tab === item.id ? 'page' : undefined}
+              aria-current={activeNav === item.id ? 'page' : undefined}
             >
               <Icon name={item.icon} size={16} />
               {item.label}
@@ -304,7 +354,19 @@ function App() {
 
         {notice && <div className={`sfo-alert sfo-alert--${notice.kind}`}>{notice.text}</div>}
 
-        {connected && !demoMode && (
+        {showOnboarding && settings && (
+          <OnboardingWizard
+            settings={settings}
+            connected={connected}
+            sitePermission={sitePermission}
+            onGo={(next) => setTab(next)}
+            onActivateSites={activateSeiSites}
+            onSkip={() => void dismissOnboarding('Você pode configurar o restante em Conexão.')}
+            onFinish={() => void dismissOnboarding('Configuração concluída.')}
+          />
+        )}
+
+        {connected && !demoMode && !showOnboarding && (
           <SetupChecklist
             settings={settings}
             connected={connected}
@@ -312,6 +374,23 @@ function App() {
             onActivateSites={activateSeiSites}
             onGo={setTab}
           />
+        )}
+
+        {activeNav === 'connection' && (
+          <div className="sfo-subtabs" role="tablist" aria-label="Conexão">
+            {SUB_TABS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                aria-selected={tab === item.id}
+                className={`sfo-subtab${tab === item.id ? ' is-active' : ''}`}
+                onClick={() => setTab(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
         )}
 
         {tab === 'connection' && (
@@ -350,7 +429,24 @@ function App() {
           />
         )}
 
-        {tab === 'preferences' && <PreferencesSection settings={settings} save={save} notify={notify} />}
+        {tab === 'preferences' && (
+          <>
+            <PreferencesSection settings={settings} save={save} notify={notify} />
+            <BoardColorsSection
+              settings={settings}
+              boards={boards}
+              save={save}
+              notify={notify}
+            />
+            <LabelsSection
+              settings={settings}
+              boards={boards}
+              connected={connected && !demoMode}
+              notify={notify}
+            />
+            <ChecklistTemplatesPanel notify={notify} />
+          </>
+        )}
 
         {tab === 'backup' && <BackupSection settings={settings} notify={notify} />}
 
@@ -380,6 +476,15 @@ function App() {
           >
             <Icon name="alert" size={13} />
             Reportar um problema
+          </a>
+          <a
+            className="sfo-link"
+            href="https://engleonardo.github.io/SEI/manual/"
+            target="_blank"
+            rel="noreferrer"
+          >
+            <Icon name="info" size={13} />
+            Manual do usuário
           </a>
           <a
             className="sfo-link"

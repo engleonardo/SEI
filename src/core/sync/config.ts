@@ -7,7 +7,7 @@ import {
   listChecklistTemplates,
   replaceChecklistTemplates,
 } from '../storage/checklist-templates';
-import { getSettings, saveSettings } from '../storage/settings';
+import { getSettings, sanitizeBoardColors, saveSettings } from '../storage/settings';
 import {
   applySeenProcesses,
   getSeenProcesses,
@@ -293,6 +293,10 @@ async function localSnapshot(): Promise<RemoteConfig> {
   for (const key of DESTINATION_KEYS) {
     if (typeof settings[key] === 'string') destination[key] = settings[key] as string;
   }
+  if (settings.boardColors && Object.keys(settings.boardColors).length > 0) {
+    destination.boardColors = settings.boardColors;
+  }
+  destination.boardColorCards = settings.boardColorCards === true;
   return { v: 1, updatedAt: Date.now(), rules, settings: destination, templates, seen };
 }
 
@@ -364,11 +368,7 @@ export async function restoreLocalConfig(owner?: string): Promise<boolean> {
   if (Array.isArray(backup.templates)) {
     await replaceChecklistTemplates(backup.templates);
   }
-  const patch: Partial<Settings> = {};
-  for (const key of DESTINATION_KEYS) {
-    const value = backup.settings?.[key];
-    if (typeof value === 'string') patch[key] = value;
-  }
+  const patch = nonEmptySettings(backup.settings);
   if (Object.keys(patch).length > 0) await saveSettings(patch);
   if (backup.seen && typeof backup.seen === 'object') {
     const seen = normalizeSeen(backup.seen);
@@ -394,10 +394,17 @@ function isMeaningful(config: RemoteConfig): boolean {
 
 function nonEmptySettings(settings: Partial<Settings> | undefined): Partial<Settings> {
   const result: Partial<Settings> = {};
-  const target = result as Record<string, string>;
+  const target = result as Record<string, unknown>;
   for (const key of DESTINATION_KEYS) {
     const value = settings?.[key];
     if (typeof value === 'string' && value) target[key] = value;
+  }
+  if (settings?.boardColors && typeof settings.boardColors === 'object') {
+    const colors = sanitizeBoardColors(settings.boardColors);
+    if (Object.keys(colors).length > 0) result.boardColors = colors;
+  }
+  if (typeof settings?.boardColorCards === 'boolean') {
+    result.boardColorCards = settings.boardColorCards;
   }
   return result;
 }
@@ -496,11 +503,7 @@ async function applyRemote(config: RemoteConfig): Promise<void> {
   if (Array.isArray(config.templates)) {
     await replaceChecklistTemplates(config.templates);
   }
-  const patch: Partial<Settings> = {};
-  for (const key of DESTINATION_KEYS) {
-    const value = config.settings?.[key];
-    if (typeof value === 'string') patch[key] = value;
-  }
+  const patch = nonEmptySettings(config.settings);
   if (Object.keys(patch).length > 0) await saveSettings(patch);
   const remoteSeen = normalizeSeen(config.seen);
   if (Object.keys(remoteSeen).length > 0) {

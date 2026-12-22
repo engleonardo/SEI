@@ -1,4 +1,4 @@
-import { useRef, useState, type FocusEvent, type ReactNode } from 'react';
+import { useRef, useState, type CSSProperties, type FocusEvent, type ReactNode } from 'react';
 import type { CardPatch, TrelloCard } from '../../core/domain/types';
 import { callRpc, errorCode, errorMessage } from '../../core/messaging/client';
 import type { ProcessCatalog } from '../../core/storage/processes';
@@ -6,6 +6,7 @@ import { Icon } from '../../ui/icons';
 import { CardDescription } from '../../ui/components/CardDescription';
 import { DescriptionEditor } from '../../ui/components/DescriptionEditor';
 import { showToast } from '../../ui/toast';
+import { useBoardColors } from '../../ui/board-colors';
 import { classNames, formatDue, labelColorHex, labelTextColor, locationLabel } from '../../ui/utils';
 import { InlineLocationPicker } from '../../ui/components/InlineLocationPicker';
 import { ChecklistDialog } from '../../ui/components/dialogs/ChecklistDialog';
@@ -60,6 +61,9 @@ export function DashboardCard({
   const due = formatDue(card.due, card.dueComplete);
   const unread = cardHasUnreadProcess(card, catalog);
   const types = processTypesFor(card, catalog);
+  const boardColors = useBoardColors();
+  const boardId = card.idBoard || card.board?.id || '';
+  const boardColor = boardColors.onCards ? (boardColors.colors[boardId] ?? null) : null;
   const activity = formatActivity(card);
   const processes = processRecordsFor(card, catalog);
   const processByNumber = new Map(processes.map((process) => [process.number, process]));
@@ -168,7 +172,13 @@ export function DashboardCard({
           dense && 'sdo-card--kanban',
           unread && 'sdo-card--unread',
           card.dueComplete && 'sdo-card--done',
+          boardColor && 'sdo-card--board-color',
         )}
+        style={
+          boardColor
+            ? ({ '--sdo-board-color': boardColor } as CSSProperties)
+            : undefined
+        }
       >
         <div className="sdo-card__main">
           <div className="sdo-card__title-row">

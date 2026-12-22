@@ -495,6 +495,19 @@ export async function demoUpdateLabel(
   return { id: label.id, name: label.name, color: label.color, idBoard: label.idBoard };
 }
 
+export async function demoDeleteLabel(boardId: string, labelId: string): Promise<void> {
+  const data = await getDemoData();
+  const index = data.labels.findIndex(
+    (item) => item.id === labelId && (!boardId || item.idBoard === boardId),
+  );
+  if (index < 0) throw new TrelloError('not_found', 'Etiqueta de exemplo não encontrada.');
+  data.labels.splice(index, 1);
+  for (const card of data.cards) {
+    card.labels = card.labels.filter((item) => item.id !== labelId);
+  }
+  await persist(data);
+}
+
 export async function demoAddLabel(cardId: string, labelId: string): Promise<TrelloCard> {
   const data = await getDemoData();
   const card = requireCard(data, cardId);

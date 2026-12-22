@@ -152,11 +152,11 @@ export class TrelloRepository {
     return cacheGetOrSet('boards', CACHE_TTL.boards, load);
   }
 
-  async createBoard(name: string): Promise<TrelloBoard> {
+  async createBoard(name: string, defaultLists = true): Promise<TrelloBoard> {
     const board = await this.client.post<TrelloBoard>('/boards', {
       name: name.trim(),
       prefs_permissionLevel: 'private',
-      defaultLists: true,
+      defaultLists,
     });
     await cacheDelete('boards');
     await cacheDelete('all-linked');
@@ -1636,6 +1636,12 @@ export class TrelloRepository {
     await cacheDelete(`labels:${boardId}`);
     await this.invalidateCardCaches();
     return label;
+  }
+
+  async deleteLabel(boardId: string, labelId: string): Promise<void> {
+    await this.client.delete(`/labels/${labelId}`);
+    await cacheDelete(`labels:${boardId}`);
+    await this.invalidateCardCaches();
   }
 
   async addLabelToCard(cardId: string, labelId: string): Promise<TrelloCard> {

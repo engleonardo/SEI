@@ -39,7 +39,7 @@ export interface RpcMap {
     result: SettingsBackup;
   };
   'settings:import': {
-    payload: { data: unknown; importRules?: boolean };
+    payload: { data: unknown; importRules?: boolean; strategy?: 'create' | 'existing' };
     result: ImportResult;
   };
   'options:open': { payload: { tab?: string } | undefined; result: undefined };
@@ -122,6 +122,10 @@ export interface RpcMap {
   'trello:update-label': {
     payload: { boardId: string; labelId: string; name?: string; color?: string };
     result: TrelloLabel;
+  };
+  'trello:delete-label': {
+    payload: { boardId: string; labelId: string };
+    result: undefined;
   };
   'trello:add-label': { payload: { cardId: string; labelId: string }; result: TrelloCard };
   'trello:remove-label': { payload: { cardId: string; labelId: string }; result: TrelloCard };
