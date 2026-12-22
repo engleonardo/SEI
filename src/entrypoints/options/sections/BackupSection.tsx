@@ -2,7 +2,6 @@ import { useState } from 'react';
 import type { Settings } from '../../../core/domain/types';
 import { callRpc, errorMessage } from '../../../core/messaging/client';
 import { Icon } from '../../../ui/icons';
-import { ConfirmDialog } from '../../../ui/components/Modal';
 import { SectionCard, Spinner, type Notice } from './shared';
 
 interface BackupPreview {
@@ -15,6 +14,10 @@ interface BackupPreview {
   sites: string[];
   allSites: boolean;
   credentials: boolean;
+  boards: number;
+  lists: number;
+  labels: number;
+  hasCatalog: boolean;
 }
 
 function asString(value: unknown): string {
@@ -56,6 +59,18 @@ function parseBackup(text: string): BackupPreview {
   const origins = Array.isArray(settings.activatedOrigins)
     ? settings.activatedOrigins.filter((origin): origin is string => typeof origin === 'string')
     : [];
+  const catalog = envelope.catalog as
+    | { boards?: Array<{ lists?: unknown[]; labels?: unknown[] }> }
+    | undefined;
+  const catalogBoards = Array.isArray(catalog?.boards) ? catalog.boards : [];
+  const lists = catalogBoards.reduce(
+    (total, board) => total + (Array.isArray(board.lists) ? board.lists.length : 0),
+    0,
+  );
+  const labels = catalogBoards.reduce(
+    (total, board) => total + (Array.isArray(board.labels) ? board.labels.length : 0),
+    0,
+  );
 
   return {
     data: envelope,
@@ -67,6 +82,10 @@ function parseBackup(text: string): BackupPreview {
     sites: origins,
     allSites: settings.allSites === true,
     credentials: Boolean(asString(settings.appKey)),
+    boards: catalogBoards.length,
+    lists,
+    labels,
+    hasCatalog: catalogBoards.length > 0,
   };
 }
 
@@ -84,6 +103,11 @@ function previewLines(preview: BackupPreview, importRules: boolean): string[] {
     preview.credentials
       ? 'Credenciais do Trello: incluídas no backup.'
       : 'Credenciais do Trello: não incluídas (as atuais serão mantidas).',
+    ...(preview.hasCatalog
+      ? [
+          `Catálogo de destino: ${preview.boards} quadro(s), ${preview.lists} lista(s) e ${preview.labels} etiqueta(s) para recriar o que faltar.`,
+        ]
+      : []),
   ];
 }
 
@@ -101,6 +125,7 @@ export function BackupSection({
   const [importRules, setImportRules] = useState(true);
   const [preview, setPreview] = useState<BackupPreview | null>(null);
   const [importing, setImporting] = useState(false);
+  const [importStrategy, setImportStrategy] = useState<'create' | 'existing'>('create');
 
   const exportSettings = async (mode: 'clipboard' | 'file') => {
     setExporting(true);
@@ -148,13 +173,22 @@ export function BackupSection({
     if (!preview) return;
     setImporting(true);
     try {
-      const result = await callRpc('settings:import', { data: preview.data, importRules });
+      const result = await callRpc('settings:import', {
+        data: preview.data,
+        importRules,
+        strategy: importStrategy,
+      });
       setPreview(null);
+      const extras: string[] = [];
+      if (result.boardsCreated) extras.push(`${result.boardsCreated} quadro(s) criado(s)`);
+      if (result.listsCreated) extras.push(`${result.listsCreated} lista(s) criada(s)`);
+      if (result.labelsCreated) extras.push(`${result.labelsCreated} etiqueta(s) criada(s)`);
+      if (result.rulesSkipped) extras.push(`${result.rulesSkipped} regra(s) ignorada(s)`);
       notify({
         kind: 'success',
         text: `Configurações importadas${result.rules ? ` com ${result.rules} regra(s)` : ''}${
           result.templates ? ` e ${result.templates} modelo(s) de checklist` : ''
-        }. Recarregando a página…`,
+        }${extras.length ? ` (${extras.join(', ')})` : ''}. Recarregando a página…`,
       });
       window.setTimeout(() => window.location.reload(), 900);
     } catch (cause) {
@@ -313,6 +347,36 @@ export function BackupSection({
           </div>
         </label>
 
+        {importRules && preview?.hasCatalog && (
+          <div className="sfo-field">
+            <span className="sfo-label">Quando um quadro, lista ou etiqueta não existir no destino</span>
+            <label className="sfo-radio-row">
+              <input
+                type="radio"
+                name="sfo-import-strategy"
+                checked={importStrategy === 'create'}
+                onChange={() => setImportStrategy('create')}
+              />
+              <span>
+                <strong>Criar o que faltar</strong>: cria os quadros, listas e etiquetas ausentes no Trello
+                e aplica as regras.
+              </span>
+            </label>
+            <label className="sfo-radio-row">
+              <input
+                type="radio"
+                name="sfo-import-strategy"
+                checked={importStrategy === 'existing'}
+                onChange={() => setImportStrategy('existing')}
+              />
+              <span>
+                <strong>Aplicar só ao que já existe</strong>: usa os quadros, listas e etiquetas atuais e
+                ignora as regras que dependem do que falta.
+              </span>
+            </label>
+          </div>
+        )}
+
         {preview && (
           <div className="sfo-backup-preview">
             <strong>Confira o que será importado</strong>
@@ -321,20 +385,29 @@ export function BackupSection({
                 <li key={line}>{line}</li>
               ))}
             </ul>
+            <div className="sfo-actions" style={{ marginTop: 12 }}>
+              <button
+                type="button"
+                className="sfo-btn sfo-btn--primary"
+                onClick={() => void confirmImport()}
+                disabled={importing}
+              >
+                {importing ? <Spinner /> : <Icon name="check" size={14} />}
+                Importar configurações
+              </button>
+              <button
+                type="button"
+                className="sfo-btn"
+                onClick={() => setPreview(null)}
+                disabled={importing}
+              >
+                Cancelar
+              </button>
+            </div>
           </div>
         )}
       </SectionCard>
 
-      {preview && (
-        <ConfirmDialog
-          title="Importar configurações"
-          message={`${previewLines(preview, importRules).join(' ')} As configurações atuais serão substituídas. Deseja continuar?`}
-          confirmLabel="Importar"
-          busy={importing}
-          onConfirm={() => void confirmImport()}
-          onClose={() => setPreview(null)}
-        />
-      )}
     </>
   );
 }

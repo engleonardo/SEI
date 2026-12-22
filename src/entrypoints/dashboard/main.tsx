@@ -1728,11 +1728,21 @@ function Dashboard() {
               }}
             />
           ) : (
-            orderedGroups.map((group) => (
+            orderedGroups.map((group) => {
+              const boardIds = new Set(
+                group.cards.map((card) => card.idBoard || card.board?.id).filter(Boolean),
+              );
+              const groupBoardId =
+                boardIds.size === 1 ? Array.from(boardIds)[0] : undefined;
+              const dotColor = groupBoardId ? settings?.boardColors?.[groupBoardId] : undefined;
+              return (
               <section key={group.key} className="sdo-section">
                 {group.title && (
                   <h2>
-                    <span className={`sdo-dot sdo-dot--${group.tone ?? 'accent'}`} />
+                    <span
+                      className={`sdo-dot sdo-dot--${group.tone ?? 'accent'}`}
+                      style={dotColor ? { background: dotColor, color: dotColor } : undefined}
+                    />
                     {group.title}
                     <span className="sdo-count">{group.cards.length}</span>
                     {group.subtitle && <span className="sdo-section__subtitle">{group.subtitle}</span>}
@@ -1754,7 +1764,8 @@ function Dashboard() {
                   ))}
                 </div>
               </section>
-            ))
+              );
+            })
           )}
         </>
       )}

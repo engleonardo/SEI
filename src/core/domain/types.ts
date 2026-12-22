@@ -146,6 +146,12 @@ export interface Settings {
   /** Usuário escolheu seguir sem conectar o Trello. */
   skipTrello?: boolean;
   autoRefreshMinutes: number;
+  /** Cor de identificação por quadro (id do quadro para cor hexadecimal). */
+  boardColors?: Record<string, string>;
+  /** Aplica a cor do quadro também aos cartões, além da bolinha da lista. */
+  boardColorCards?: boolean;
+  /** Primeiro acesso concluído ou dispensado pelo usuário. */
+  onboardingDone?: boolean;
 }
 
 export interface ConnectionInfo {

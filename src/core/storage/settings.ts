@@ -17,6 +17,9 @@ export const DEFAULT_SETTINGS: Settings = {
   notificationsEnabled: true,
   skipTrello: false,
   autoRefreshMinutes: 0,
+  boardColors: {},
+  boardColorCards: false,
+  onboardingDone: false,
 };
 
 function sanitize(value: Partial<Settings> | null | undefined): Settings {
@@ -39,7 +42,27 @@ function sanitize(value: Partial<Settings> | null | undefined): Settings {
       typeof value?.autoRefreshMinutes === 'number' && value.autoRefreshMinutes >= 0
         ? value.autoRefreshMinutes
         : 0,
+    boardColors: sanitizeBoardColors(value?.boardColors),
+    boardColorCards: value?.boardColorCards === true,
+    onboardingDone: value?.onboardingDone === true,
   };
+}
+
+/** Mantém apenas cores hexadecimais válidas, por id de quadro. */
+export function sanitizeBoardColors(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object') return {};
+  const result: Record<string, string> = {};
+  for (const [boardId, color] of Object.entries(value as Record<string, unknown>)) {
+    if (
+      typeof boardId === 'string' &&
+      boardId.length > 0 &&
+      typeof color === 'string' &&
+      /^#[0-9a-f]{6}$/i.test(color)
+    ) {
+      result[boardId] = color.toLowerCase();
+    }
+  }
+  return result;
 }
 
 const LEGACY_KEYS = ['appKey', 'appToken', 'defaultBoard', 'defaultList'] as const;

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toCard } from './normalize';
 import type { TrelloCardApi } from '../domain/types';
 import type { TrelloClient } from './client';
-import { cacheGet } from './cache';
+import { cacheGet, cacheSet } from './cache';
 import { TrelloRepository } from './repository';
 
 const mocks = vi.hoisted(() => ({
@@ -1588,6 +1588,62 @@ describe('TrelloRepository', () => {
     ).rejects.toThrow('falha ao criar item');
 
     expect(client.delete).toHaveBeenCalledWith('/checklists/checklist-1');
+  });
+
+  it('guarda no cache do processo o cartão criado em quadro secundário', async () => {
+    const client = fakeClient();
+    vi.mocked(cacheGet).mockResolvedValue(null);
+    vi.mocked(client.post).mockResolvedValue(
+      rawCard({ id: 'card-new', desc: `SEI ${PROCESS}` }),
+    );
+    vi.mocked(client.get).mockResolvedValue(
+      rawCard({ id: 'card-new', desc: `SEI ${PROCESS}` }),
+    );
+    const repo = repository(client);
+
+    await repo.createCard({ name: 'Novo', processNumber: PROCESS, boardId: 'board-2' });
+
+    expect(cacheSet).toHaveBeenCalledWith(
+      `process:${PROCESS}`,
+      expect.arrayContaining([expect.objectContaining({ id: 'card-new' })]),
+    );
+  });
+
+  it('recupera pelo ID um cartão já conhecido que a busca não trouxe', async () => {
+    const client = fakeClient();
+    const known = {
+      id: 'card-sec',
+      name: 'Secundário',
+      desc: `SEI ${PROCESS}`,
+      description: '',
+      shortUrl: '',
+      start: null,
+      due: null,
+      dueComplete: false,
+      idBoard: 'board-2',
+      idList: 'list-2',
+      idChecklists: [],
+      labels: [],
+      board: null,
+      list: null,
+      links: [PROCESS],
+      hasChecklist: false,
+      lastActivity: null,
+    };
+    vi.mocked(cacheGet).mockImplementation(async (key: string) =>
+      key === `process:${PROCESS}` ? ([known] as never) : (null as never),
+    );
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path.startsWith('/cards/card-sec')) {
+        return rawCard({ id: 'card-sec', desc: `SEI ${PROCESS}` });
+      }
+      return [] as never;
+    });
+    const repo = repository(client);
+
+    const result = await repo.getCardsForProcess(PROCESS, true);
+
+    expect(result.map((card) => card.id)).toContain('card-sec');
   });
 });
 

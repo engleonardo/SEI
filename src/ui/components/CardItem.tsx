@@ -1,8 +1,9 @@
-import { useRef, useState, type FocusEvent } from 'react';
+import { useRef, useState, type CSSProperties, type FocusEvent } from 'react';
 import type { CardPatch, TrelloCard } from '../../core/domain/types';
 import { callRpc, errorCode, errorMessage } from '../../core/messaging/client';
 import { Icon } from '../icons';
 import { showToast } from '../toast';
+import { useBoardColors } from '../board-colors';
 import { classNames, formatDue, isOverdue, labelColorHex, labelTextColor, locationLabel } from '../utils';
 import { CardDescription } from './CardDescription';
 import { DescriptionEditor } from './DescriptionEditor';
@@ -62,6 +63,9 @@ export function CardItem({
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [locationOpen, setLocationOpen] = useState(false);
   const [viewExpanded, setViewExpanded] = useState(descriptionExpanded);
+  const boardColors = useBoardColors();
+  const boardColor =
+    boardColors.onCards ? (boardColors.colors[card.idBoard || ''] ?? null) : null;
 
   const due = formatDue(card.due, card.dueComplete);
   const overdue = isOverdue(card);
@@ -178,7 +182,13 @@ export function CardItem({
           overdue && 'sf-card--overdue',
           card.dueComplete && 'sf-card--done',
           highlight && 'sf-card--highlight',
+          boardColor && 'sf-card--board-color',
         )}
+        style={
+          boardColor
+            ? ({ '--sf-board-color': boardColor } as CSSProperties)
+            : undefined
+        }
       >
         {busy && (
           <div className="sf-card__loading" aria-live="polite">

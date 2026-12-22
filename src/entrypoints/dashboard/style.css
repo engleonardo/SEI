@@ -1067,6 +1067,11 @@
   background: var(--danger);
 }
 
+.sdo-card--board-color {
+  border-top: 4px solid var(--sdo-board-color);
+  padding-top: 10px;
+}
+
 .sdo-card__main {
   flex: 1;
   min-width: 260px;

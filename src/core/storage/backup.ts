@@ -7,7 +7,30 @@ import {
   type ChecklistTemplate,
 } from './checklist-templates';
 import { getRules, saveRules } from './rules';
-import { getSettings, normalizeOrigin, originPermissionPattern, saveSettings } from './settings';
+import { getSettings, normalizeOrigin, originPermissionPattern, sanitizeBoardColors, saveSettings } from './settings';
+
+export interface BackupCatalogList {
+  id: string;
+  name: string;
+}
+
+export interface BackupCatalogLabel {
+  id: string;
+  name: string;
+  color: string | null;
+}
+
+export interface BackupCatalogBoard {
+  id: string;
+  name: string;
+  lists: BackupCatalogList[];
+  labels: BackupCatalogLabel[];
+}
+
+/** Fotografia dos quadros, listas e etiquetas para recriar referências na importação. */
+export interface BackupCatalog {
+  boards: BackupCatalogBoard[];
+}
 
 export interface SettingsBackup {
   app: 'sei-flow';
@@ -19,17 +42,25 @@ export interface SettingsBackup {
   rules?: Rule[];
   /** Modelos de checklist referenciados pelas regras. */
   templates?: ChecklistTemplate[];
+  /** Quadros, listas e etiquetas usados pelas regras. */
+  catalog?: BackupCatalog;
 }
 
 export interface ImportResult {
   rules: number;
   templates: number;
   settings: Settings;
+  rulesSkipped?: number;
+  boardsCreated?: number;
+  listsCreated?: number;
+  labelsCreated?: number;
 }
 
 export interface ImportOptions {
   /** Quando `false`, as regras atuais são mantidas mesmo que o backup tenha regras. */
   importRules?: boolean;
+  /** Regras já remapeadas para os quadros/listas/etiquetas de destino. */
+  rulesOverride?: Rule[];
 }
 
 function pickSettings(settings: Settings): Partial<Settings> {
@@ -45,6 +76,8 @@ function pickSettings(settings: Settings): Partial<Settings> {
     compact: settings.compact,
     notificationsEnabled: settings.notificationsEnabled,
     autoRefreshMinutes: settings.autoRefreshMinutes,
+    boardColors: settings.boardColors ? { ...settings.boardColors } : {},
+    boardColorCards: settings.boardColorCards === true,
   };
 }
 
@@ -148,6 +181,11 @@ export async function importBackup(value: unknown, options: ImportOptions = {}):
       typeof incoming.autoRefreshMinutes === 'number' && incoming.autoRefreshMinutes >= 0
         ? incoming.autoRefreshMinutes
         : current.autoRefreshMinutes,
+    boardColors:
+      incoming.boardColors && typeof incoming.boardColors === 'object'
+        ? sanitizeBoardColors(incoming.boardColors)
+        : current.boardColors ?? {},
+    boardColorCards: asBoolean(incoming.boardColorCards, current.boardColorCards === true),
   };
 
   // Um backup completo com regras é configuração real: sair do modo sem Trello
@@ -166,8 +204,11 @@ export async function importBackup(value: unknown, options: ImportOptions = {}):
   const settings = await saveSettings(patch);
   let rules = 0;
   let templates = 0;
-  if (Array.isArray(data.rules) && options.importRules !== false) {
-    rules = (await saveRules(data.rules)).length;
+  if (options.importRules !== false) {
+    const rulesToSave = options.rulesOverride ?? data.rules;
+    if (Array.isArray(rulesToSave)) {
+      rules = (await saveRules(rulesToSave)).length;
+    }
   }
   // Backups antigos não têm modelos; nesse caso preserva os atuais.
   if (Array.isArray(data.templates) && options.importRules !== false) {

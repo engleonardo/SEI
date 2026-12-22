@@ -3,6 +3,31 @@
 Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o projeto usa [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.9.0] - 2026-12-22
+
+### Adicionado
+
+- **Guia de primeiros passos**: ao instalar, as Opções abrem com o roteiro Conectar, Destino e Ativar sites, com opção de pular e sem reabrir para conta já configurada.
+- **Cores por quadro**: cor de identificação por quadro sincronizada pela conta, aplicada à bolinha da lista no dashboard, com opção de faixa colorida nos cartões do dashboard, do painel e da lista.
+- **Editor de etiquetas reais do Trello** em Preferências: criar, renomear, trocar a cor e excluir etiquetas do quadro.
+- **Modelos de checklist também em Preferências**, espelhados com a aba Regras.
+- **Backup completo**: exporta cores dos quadros e o catálogo de quadros, listas e etiquetas usados pelas regras e cores.
+- **Importação inteligente**: quando falta quadro, lista ou etiqueta, o usuário escolhe criar o que falta no Trello ou aplicar só ao que já existe, com relatório do que foi criado e ignorado.
+- **Diagnóstico com Verificações**: conexão, destino, sites, regras, modelos e catálogo de processos, além de contagens no texto copiado.
+- Link **Manual do usuário** em Opções → Links úteis.
+
+### Alterado
+
+- **Opções reorganizadas**: Conexão (com abas Conexão, Destino e Sites do SEI), Regras, Preferências (interface, cores dos quadros, etiquetas e modelos de checklist), Backup e importação e Diagnóstico.
+- **Avisos de conflito entre regras** mais precisos: só aparecem quando as condições de etiqueta e prazo podem atingir os mesmos cartões.
+
+### Corrigido
+
+- **Cartões demorando no painel do SEI**: cache do processo mantido e atualizado ao criar ou vincular cartões; cartões de quadros secundários não dependem mais da indexação da busca do Trello.
+- **Atualizado vermelho permanecendo na lista**: a lista limpa o destaque quando o processo é marcado como visto, e a ciência é sincronizada entre navegadores.
+- Mensagem da vinculação em lote corrigida para indicar a descrição do cartão.
+- README alinhado ao login OAuth como opção recomendada.
+
 ## [1.8.4] - 2026-12-06
 
 ### Adicionado

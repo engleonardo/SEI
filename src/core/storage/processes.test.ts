@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { browser } from 'wxt/browser';
 import { getProcessCatalog, listProcessRecords, markSeiRulesHandled, upsertProcessRecords } from './processes';
+import { applySeenProcesses, getSeenProcesses, mergeSeenProcesses } from './processes';
 
 const PROCESS = '11111.111111/2024-11';
 const OTHER = '22222.222222/2025-12';
@@ -120,5 +121,40 @@ describe('catálogo de processos do SEI', () => {
     expect(nextUpdate.unread).toEqual([PROCESS]);
     catalog = await getProcessCatalog();
     expect(catalog[PROCESS]).toMatchObject({ unread: true, acknowledged: false });
+  });
+
+  it('registra no mapa de vistos quando a novidade é reconhecida', async () => {
+    await upsertProcessRecords([{ number: PROCESS, unread: true }]);
+    expect(await getSeenProcesses()).toEqual({});
+
+    await upsertProcessRecords([{ number: PROCESS, acknowledged: true }]);
+    const seen = await getSeenProcesses();
+    expect(seen[PROCESS]).toBeGreaterThan(0);
+  });
+
+  it('aplica a ciência vinda de outro navegador apenas na novidade atual', async () => {
+    await upsertProcessRecords([{ number: PROCESS, unread: true }]);
+    const since = Date.now();
+    const applied = await applySeenProcesses({ [PROCESS]: since + 1_000 });
+    expect(applied).toBe(true);
+    let catalog = await getProcessCatalog();
+    expect(catalog[PROCESS]).toMatchObject({ unread: true, acknowledged: true });
+
+    // O processo é lido no SEI e depois recebe uma novidade nova.
+    await upsertProcessRecords([{ number: PROCESS, unread: false }]);
+    await upsertProcessRecords([{ number: PROCESS, unread: true }]);
+
+    // Uma ciência antiga não pode esconder a novidade nova.
+    const stale = await applySeenProcesses({ [PROCESS]: since - 60_000 });
+    expect(stale).toBe(false);
+    catalog = await getProcessCatalog();
+    expect(catalog[PROCESS]).toMatchObject({ unread: true, acknowledged: false });
+  });
+
+  it('une o mapa de vistos mantendo o horário mais recente', async () => {
+    await mergeSeenProcesses({ [PROCESS]: 100, [OTHER]: 200 });
+    const merged = await mergeSeenProcesses({ [PROCESS]: 300 });
+    expect(merged[PROCESS]).toBe(300);
+    expect(merged[OTHER]).toBe(200);
   });
 });

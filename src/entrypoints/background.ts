@@ -45,7 +45,12 @@ async function onInstalled(details: { reason: string }): Promise<void> {
   await setupAlarms();
   await clearBadge();
   if (details.reason === 'install') {
-    await openDashboardTab();
+    // Primeiro acesso: abre as opções para o guia de primeiros passos.
+    try {
+      await browser.runtime.openOptionsPage();
+    } catch {
+      await openDashboardTab();
+    }
   }
 }
 

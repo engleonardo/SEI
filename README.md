@@ -145,16 +145,14 @@ Esse erro não vem do pacote oficial: ele aparece quando a pasta carregada cont�
 
 ### Primeiro uso
 
-1. Clique no ícone da extensão: o **Painel SEI Flow** abre como página inicial.
-2. Clique em **Conectar ao Trello** (ou abra **Opções**).
-3. Informe a **APP-KEY** do Trello ([trello.com/app-key](https://trello.com/app-key)).
-4. Gere e cole o **TOKEN** pelo link exibido na própria página.
-5. Clique em **Testar conexão** e salve.
-6. Escolha o **quadro** e a **lista** padrão.
-7. Em **Sites do SEI**, ative o domínio da sua instituição (ou todos os sites).
-8. Abra o SEI, recarregue a página e use o botão **Dashboard** no menu de opções quando quiser voltar ao painel.
+1. Ao instalar, a página de **Opções** abre com o guia de **Primeiros passos** (que pode ser pulado).
+2. Clique em **Conectar com Trello** e aceite a autorização na aba do Trello. Se preferir, use **APP-KEY/TOKEN manual**.
+3. Escolha o **quadro** e a **lista** padrão em **Conexão → Destino**.
+4. Em **Conexão → Sites do SEI**, ative o domínio da sua instituição (ou todos os sites).
+5. Abra o SEI, recarregue a página e clique em um processo para ver o painel do SEI Flow.
+6. Use o botão **Dashboard** nas opções (ou o ícone da extensão) para voltar ao painel.
 
-> **Por que APP-KEY + TOKEN?** O Trello não oferece OAuth 2.0 para extensões sem servidor. O fluxo oficial client-side é a APP-KEY + TOKEN gerado em `trello.com/1/authorize`. A extensão monta essa URL para você e valida a conexão. Não é necessário criar backend nem configurar outro método.
+> **OAuth ou APP-KEY + TOKEN?** O login recomendado usa OAuth 2.0 pela aba do Trello, concluído pela página de callback em `engleonardo.github.io`. Se o ambiente ou o navegador não concluir o login por aba, a opção **APP-KEY/TOKEN manual** (`trello.com/app-key`) fica disponível como alternativa.
 
 ## Como o vínculo funciona
 

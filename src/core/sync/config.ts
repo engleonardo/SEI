@@ -1,4 +1,4 @@
-import { browser } from 'wxt/browser';
+﻿import { browser } from 'wxt/browser';
 import { loadTrelloCredentials } from '../auth/credentials';
 import { defaultRules, type Rule } from '../domain/rules';
 import type { Settings } from '../domain/types';
@@ -7,7 +7,12 @@ import {
   listChecklistTemplates,
   replaceChecklistTemplates,
 } from '../storage/checklist-templates';
-import { getSettings, saveSettings } from '../storage/settings';
+import { getSettings, sanitizeBoardColors, saveSettings } from '../storage/settings';
+import {
+  applySeenProcesses,
+  getSeenProcesses,
+  mergeSeenProcesses,
+} from '../storage/processes';
 import { markSyncChanged } from '../storage/sync-tick';
 import { TrelloClient } from '../trello/client';
 
@@ -67,6 +72,28 @@ interface RemoteConfig {
   rules: unknown;
   settings?: Partial<Settings>;
   templates?: unknown;
+  /** Processos já vistos em algum navegador (número para horário da ciência). */
+  seen?: Record<string, number>;
+}
+
+function normalizeSeen(value: unknown): Record<string, number> {
+  if (!value || typeof value !== 'object') return {};
+  const result: Record<string, number> = {};
+  for (const [number, at] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof at === 'number' && Number.isFinite(at)) result[number] = at;
+  }
+  return result;
+}
+
+function mergeSeenMaps(
+  first: Record<string, number>,
+  second: Record<string, number>,
+): Record<string, number> {
+  const result: Record<string, number> = { ...first };
+  for (const [number, at] of Object.entries(second)) {
+    if (!result[number] || at > result[number]) result[number] = at;
+  }
+  return result;
 }
 
 export interface SyncResult {
@@ -194,6 +221,7 @@ function parseRemote(json: string): RemoteConfig | null {
       rules: Array.isArray(parsed.rules) ? parsed.rules : undefined,
       settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {},
       templates: Array.isArray(parsed.templates) ? parsed.templates : undefined,
+      seen: normalizeSeen(parsed.seen),
     };
   } catch {
     return null;
@@ -255,16 +283,20 @@ async function writeRemote(
 }
 
 async function localSnapshot(): Promise<RemoteConfig> {
-  const [rules, settings, templates] = await Promise.all([
+  const [rules, settings, templates, seen] = await Promise.all([
     getRules(),
     getSettings(),
     listChecklistTemplates(),
+    getSeenProcesses(),
   ]);
   const destination: Partial<Settings> = {};
   for (const key of DESTINATION_KEYS) {
     if (typeof settings[key] === 'string') destination[key] = settings[key] as string;
   }
-  return { v: 1, updatedAt: Date.now(), rules, settings: destination, templates };
+  // Sempre inclui o mapa (mesmo vazio) para que remover a última cor sincronize a remoção.
+  destination.boardColors = settings.boardColors ?? {};
+  destination.boardColorCards = settings.boardColorCards === true;
+  return { v: 1, updatedAt: Date.now(), rules, settings: destination, templates, seen };
 }
 
 function ruleSignature(rule: Record<string, unknown>): string {
@@ -298,6 +330,7 @@ interface ConfigBackup {
   rules: unknown;
   settings: Partial<Settings>;
   templates?: unknown;
+  seen?: Record<string, number>;
 }
 
 /**
@@ -312,6 +345,7 @@ export async function backupLocalConfig(owner?: string): Promise<void> {
     rules: snapshot.rules,
     settings: snapshot.settings ?? {},
     templates: snapshot.templates,
+    seen: snapshot.seen,
   };
   await browser.storage.local.set({ [BACKUP_KEY]: backup });
 }
@@ -333,12 +367,13 @@ export async function restoreLocalConfig(owner?: string): Promise<boolean> {
   if (Array.isArray(backup.templates)) {
     await replaceChecklistTemplates(backup.templates);
   }
-  const patch: Partial<Settings> = {};
-  for (const key of DESTINATION_KEYS) {
-    const value = backup.settings?.[key];
-    if (typeof value === 'string') patch[key] = value;
-  }
+  const patch = nonEmptySettings(backup.settings);
   if (Object.keys(patch).length > 0) await saveSettings(patch);
+  if (backup.seen && typeof backup.seen === 'object') {
+    const seen = normalizeSeen(backup.seen);
+    await mergeSeenProcesses(seen);
+    await applySeenProcesses(seen);
+  }
   await browser.storage.local.remove(BACKUP_KEY);
   await markDirty();
   return true;
@@ -358,10 +393,17 @@ function isMeaningful(config: RemoteConfig): boolean {
 
 function nonEmptySettings(settings: Partial<Settings> | undefined): Partial<Settings> {
   const result: Partial<Settings> = {};
-  const target = result as Record<string, string>;
+  const target = result as Record<string, unknown>;
   for (const key of DESTINATION_KEYS) {
     const value = settings?.[key];
     if (typeof value === 'string' && value) target[key] = value;
+  }
+  if (settings?.boardColors && typeof settings.boardColors === 'object') {
+    // Mapa vazio é intencional: o usuário removeu as cores e os outros navegadores devem limpar também.
+    result.boardColors = sanitizeBoardColors(settings.boardColors);
+  }
+  if (typeof settings?.boardColorCards === 'boolean') {
+    result.boardColorCards = settings.boardColorCards;
   }
   return result;
 }
@@ -379,7 +421,13 @@ async function mergeSnapshotForPush(client: TrelloClient): Promise<RemoteConfig>
     await repairMissingTemplates(remote.config);
   }
   const snapshot = await localSnapshot();
-  if (meta.updatedAt !== 0 || !remote) return snapshot;
+  const remoteSeen = normalizeSeen(remote?.config.seen);
+  if (Object.keys(remoteSeen).length > 0) {
+    await mergeSeenProcesses(remoteSeen);
+    await applySeenProcesses(remoteSeen);
+  }
+  const seen = mergeSeenMaps(snapshot.seen ?? {}, remoteSeen);
+  if (meta.updatedAt !== 0 || !remote) return { ...snapshot, seen };
 
   const localRules = snapshot.rules;
   const remoteRules = remote.config.rules;
@@ -400,6 +448,7 @@ async function mergeSnapshotForPush(client: TrelloClient): Promise<RemoteConfig>
     rules: useRemoteRules ? remoteRules : snapshot.rules,
     settings: { ...remote.config.settings, ...nonEmptySettings(snapshot.settings) },
     templates: useRemoteTemplates ? remoteTemplates : snapshot.templates,
+    seen,
   };
 
   if (useRemoteRules) await saveRules(remoteRules as Rule[]);
@@ -453,12 +502,14 @@ async function applyRemote(config: RemoteConfig): Promise<void> {
   if (Array.isArray(config.templates)) {
     await replaceChecklistTemplates(config.templates);
   }
-  const patch: Partial<Settings> = {};
-  for (const key of DESTINATION_KEYS) {
-    const value = config.settings?.[key];
-    if (typeof value === 'string') patch[key] = value;
-  }
+  const patch = nonEmptySettings(config.settings);
   if (Object.keys(patch).length > 0) await saveSettings(patch);
+  const remoteSeen = normalizeSeen(config.seen);
+  if (Object.keys(remoteSeen).length > 0) {
+    await mergeSeenProcesses(remoteSeen);
+    const changed = await applySeenProcesses(remoteSeen);
+    if (changed) await markSyncChanged();
+  }
 }
 
 async function pushConfig(
@@ -575,6 +626,46 @@ let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingPush = false;
 
 /** Agenda um push depois de mudanças em regras/destino (debounce). */
+let seenPushTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Envia apenas o mapa de processos vistos, preservando regras/modelos/destino
+ * que outro navegador tenha gravado no remoto. Evita que abrir um processo
+ * sobrescreva uma configuração mais nova de outro navegador.
+ */
+export function queueSeenSync(): void {
+  if (seenPushTimer) clearTimeout(seenPushTimer);
+  seenPushTimer = setTimeout(() => {
+    seenPushTimer = null;
+    void pushSeenConfigNow().catch(() => undefined);
+  }, 1_500);
+}
+
+async function pushSeenConfigNow(): Promise<void> {
+  return enqueue(async () => {
+    const settings = await getSettings();
+    if (settings.skipTrello) return;
+    const client = new TrelloClient(loadTrelloCredentials);
+    const remote = await readRemote(client);
+    if (!remote) return;
+    const remoteSeen = normalizeSeen(remote.config.seen);
+    if (Object.keys(remoteSeen).length > 0) {
+      await mergeSeenProcesses(remoteSeen);
+      await applySeenProcesses(remoteSeen);
+    }
+    const localSeen = await getSeenProcesses();
+    const mergedSeen = mergeSeenMaps(remoteSeen, localSeen);
+    const next: RemoteConfig = {
+      ...remote.config,
+      updatedAt: Date.now(),
+      seen: mergedSeen,
+    };
+    const info = await writeRemote(client, next);
+    const meta = await readMeta();
+    await writeMeta({ ...meta, ...info, updatedAt: next.updatedAt, lastAttemptAt: Date.now() });
+  });
+}
+
 export function queueConfigSync(options: { immediate?: boolean } = {}): void {
   pendingPush = true;
   void markDirty().catch(() => undefined);
