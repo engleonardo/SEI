@@ -679,7 +679,9 @@ async function pushSeenConfigNow(): Promise<void> {
     };
     const info = await writeRemote(client, next);
     const meta = await readMeta();
-    await writeMeta({ ...meta, ...info, updatedAt: next.updatedAt, lastAttemptAt: Date.now() });
+    // Mantém o updatedAt local: este navegador ainda precisa puxar a configuração
+    // remota (regras/destino/cores) na próxima sincronização, só a ciência foi enviada.
+    await writeMeta({ ...meta, ...info, lastAttemptAt: Date.now() });
   });
 }
 

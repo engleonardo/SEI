@@ -925,7 +925,7 @@ export function RulesSection({
           </button>
         </div>
 
-        {rules.length > 0 && (
+        {boardRules.length > 0 && (
           <div className="sfo-rules-tools">
             <div className="sfo-rules-tools__search">
               <Icon name="search" size={13} />

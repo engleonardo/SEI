@@ -3169,3 +3169,8 @@
 }
 
 .sdo-page .sf-modal-overlay { z-index: 2147483000; }
+
+.sdo-footer__links a {
+  color: var(--accent);
+  text-decoration: underline;
+}
