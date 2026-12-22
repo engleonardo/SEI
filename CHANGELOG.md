@@ -3,6 +3,30 @@
 Todas as mudanças relevantes deste projeto são documentadas aqui.
 O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o projeto usa [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.9.1] - 2026-12-22
+
+### Adicionado
+
+- **Filtros nas regras**: busca por nome, gatilho, lista, etiqueta ou ação, filtro Todas/Ativas/Inativas, ordenação, agrupamento por gatilho e contador de regras visíveis.
+- **Preferências em sub-abas**: Interface, Cores dos quadros, Etiquetas e Modelos de checklist.
+- **Backup e importação em sub-abas**: Exportar e Importar.
+- **Salvar cores** em Cores dos quadros, com Cancelar e aviso de alterações não salvas.
+- Seletor visual de cores no editor de etiquetas e bolinha de cor em cada etiqueta.
+- Link do **Manual do usuário** também no rodapé do dashboard.
+- Verificação de permissão do site no Diagnóstico.
+
+### Corrigido
+
+- **Cores dos quadros no Kanban**: a bolinha das colunas agora usa a cor de cada quadro.
+- **Diagnóstico com OAuth**: a conexão aparece como conectada e o backup/importação reconhecem credenciais OAuth.
+- **Importação entre contas**: o quadro e a lista padrão do backup são remapeados para os equivalentes no destino.
+- **Primeira sincronização**: cores vazias de um navegador novo não sobrescrevem mais as cores reais do remoto.
+- **Ciência dos processos**: o envio do mapa de vistos não marca mais a configuração local como já sincronizada, evitando perder alterações remotas.
+- **Regras**: criar ou duplicar uma regra limpa filtros que poderiam escondê-la; barra de filtros só aparece quando o quadro tem regras.
+- **Primeiros passos**: não aparece por um instante em conta já configurada.
+- **Etiquetas**: removida a opção inválida de “sem cor” no envio ao Trello.
+- Rodapé do manual corrigido para a versão atual.
+
 ## [1.9.0] - 2026-12-22
 
 ### Adicionado
