@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Settings, TrelloBoard } from '../../../core/domain/types';
 import { errorMessage } from '../../../core/messaging/client';
 import { Icon } from '../../../ui/icons';
@@ -17,6 +17,12 @@ const BOARD_PALETTE = [
   '#475569',
 ];
 
+function sameColors(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => a[key] === b[key]);
+}
+
 export function BoardColorsSection({
   settings,
   boards,
@@ -28,39 +34,44 @@ export function BoardColorsSection({
   save: (patch: Partial<Settings>) => Promise<Settings>;
   notify: (notice: Notice) => void;
 }) {
-  const [busy, setBusy] = useState<string | null>(null);
-  const colors = settings.boardColors ?? {};
+  const [colors, setColors] = useState<Record<string, string>>(settings.boardColors ?? {});
+  const [onCards, setOnCards] = useState(settings.boardColorCards === true);
+  const [busy, setBusy] = useState(false);
 
-  const changeColor = async (boardId: string, color: string | null) => {
-    setBusy(boardId);
-    try {
-      const next = { ...colors };
+  const savedColors = settings.boardColors ?? {};
+  const savedOnCards = settings.boardColorCards === true;
+
+  useEffect(() => {
+    setColors(settings.boardColors ?? {});
+    setOnCards(settings.boardColorCards === true);
+  }, [settings]);
+
+  const dirty = !sameColors(colors, savedColors) || onCards !== savedOnCards;
+
+  const pickColor = (boardId: string, color: string | null) => {
+    setColors((previous) => {
+      const next = { ...previous };
       if (color) next[boardId] = color;
       else delete next[boardId];
-      await save({ boardColors: next });
-      notify({ kind: 'success', text: color ? 'Cor do quadro salva.' : 'Cor do quadro removida.' });
+      return next;
+    });
+  };
+
+  const saveColors = async () => {
+    setBusy(true);
+    try {
+      await save({ boardColors: colors, boardColorCards: onCards });
+      notify({ kind: 'success', text: 'Cores dos quadros salvas.' });
     } catch (cause) {
       notify({ kind: 'error', text: errorMessage(cause) });
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
-  const toggleCards = async (value: boolean) => {
-    setBusy('cards');
-    try {
-      await save({ boardColorCards: value });
-      notify({
-        kind: 'success',
-        text: value
-          ? 'Cores dos quadros aplicadas também aos cartões.'
-          : 'Cores dos quadros restritas à bolinha da lista.',
-      });
-    } catch (cause) {
-      notify({ kind: 'error', text: errorMessage(cause) });
-    } finally {
-      setBusy(null);
-    }
+  const cancelChanges = () => {
+    setColors(savedColors);
+    setOnCards(savedOnCards);
   };
 
   return (
@@ -68,6 +79,28 @@ export function BoardColorsSection({
       title="Cores dos quadros"
       subtitle="Identifique cada quadro pela cor da bolinha ao lado do nome da lista."
       icon="tag"
+      footer={
+        <>
+          <button
+            type="button"
+            className="sfo-btn sfo-btn--primary"
+            onClick={() => void saveColors()}
+            disabled={busy || !dirty}
+          >
+            {busy ? <Spinner /> : <Icon name="check" size={14} />}
+            Salvar cores
+          </button>
+          {dirty && (
+            <button type="button" className="sfo-btn" onClick={cancelChanges} disabled={busy}>
+              Cancelar
+            </button>
+          )}
+          <span style={{ flex: 1 }} />
+          <span className="sfo-hint">
+            {dirty ? 'Há alterações não salvas.' : 'Cores sincronizadas pela sua conta.'}
+          </span>
+        </>
+      }
     >
       <p className="sfo-hint" style={{ margin: 0 }}>
         As cores acompanham a sua conta e chegam aos outros navegadores pela sincronização do SEI Flow.
@@ -98,8 +131,8 @@ export function BoardColorsSection({
                     title="Sem cor"
                     aria-label={`Sem cor para ${board.name}`}
                     aria-pressed={!selected}
-                    disabled={busy === board.id}
-                    onClick={() => void changeColor(board.id, null)}
+                    disabled={busy}
+                    onClick={() => pickColor(board.id, null)}
                   >
                     <Icon name="close" size={11} />
                   </button>
@@ -112,11 +145,10 @@ export function BoardColorsSection({
                       title={color}
                       aria-label={`${color} para ${board.name}`}
                       aria-pressed={selected === color}
-                      disabled={busy === board.id}
-                      onClick={() => void changeColor(board.id, color)}
+                      disabled={busy}
+                      onClick={() => pickColor(board.id, color)}
                     />
                   ))}
-                  {busy === board.id && <Spinner />}
                 </div>
               </div>
             );
@@ -127,9 +159,9 @@ export function BoardColorsSection({
       <label className="sfo-toggle-row">
         <input
           type="checkbox"
-          checked={settings.boardColorCards === true}
-          disabled={busy === 'cards'}
-          onChange={(event) => void toggleCards(event.target.checked)}
+          checked={onCards}
+          disabled={busy}
+          onChange={(event) => setOnCards(event.target.checked)}
         />
         <span className="sfo-toggle-row__body">
           <span className="sfo-toggle-row__title">Aplicar a cor do quadro também aos cartões</span>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { browser } from 'wxt/browser';
 import type { Settings, TrelloBoard } from '../../../core/domain/types';
+import type { AuthStatus } from '../../../core/auth/session';
 import { callRpc, errorMessage } from '../../../core/messaging/client';
 import type { LinkCandidate } from '../../../core/link/scan';
 import { Icon } from '../../../ui/icons';
@@ -32,6 +33,19 @@ export function DiagnosticsSection({
     templates: number | null;
     processes: number | null;
   }>({ rules: null, templates: null, processes: null });
+  const [auth, setAuth] = useState<AuthStatus | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    callRpc('auth:status', undefined)
+      .then((status) => {
+        if (active) setAuth(status);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -164,16 +178,27 @@ export function DiagnosticsSection({
     settings.autoSeiHosts ||
     settings.activatedOrigins.length > 0;
   const checks = [
-    {
-      ok: Boolean(settings.appKey && settings.appToken) && !settings.skipTrello,
-      label: 'Conexão com o Trello',
-      detail:
-        settings.skipTrello
+    (() => {
+      const connected = auth ? auth.connected : Boolean(settings.appKey && settings.appToken);
+      const account = auth?.account?.fullName?.trim();
+      return {
+        ok: connected && !settings.skipTrello,
+        label: 'Conexão com o Trello',
+        detail: settings.skipTrello
           ? 'Modo sem Trello ativo'
-          : settings.appKey && settings.appToken
-            ? 'Credenciais configuradas'
-            : 'Não conectado',
-    },
+          : connected
+            ? auth?.mode === 'oauth'
+              ? `Conectado por OAuth${account ? `: ${account}` : ''}`
+              : auth?.mode === 'token'
+                ? 'Conectado por APP-KEY/TOKEN'
+                : account
+                  ? `Conectado: ${account}`
+                  : 'Conectado'
+            : auth === null
+              ? 'Verificando conexão…'
+              : 'Não conectado',
+      };
+    })(),
     {
       ok: Boolean(settings.defaultBoardId && settings.defaultListId),
       label: 'Quadro e lista padrão',

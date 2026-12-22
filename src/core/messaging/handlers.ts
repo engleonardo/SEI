@@ -142,11 +142,28 @@ async function handleProcessesUpsert(payload: ProcessUpsertPayload) {
   return { updated: result.updated, total: result.total, rulesApplied, rulesFailed };
 }
 
+/** Há credenciais utilizáveis (OAuth ou APP-KEY/TOKEN manual). */
+async function hasTrelloCredentials(): Promise<boolean> {
+  try {
+    const credentials = (await loadTrelloCredentials()) as {
+      accessToken?: string | null;
+      key?: string | null;
+      token?: string | null;
+    };
+    return Boolean(
+      credentials &&
+        ((credentials.accessToken ?? '').trim() || (credentials.key ?? '').trim()),
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Fotografia de quadros/listas/etiquetas usados pelas regras para o backup. */
 async function buildBackupCatalog(rules: Rule[] | undefined): Promise<BackupCatalog | undefined> {
   try {
     const settings = await getSettings();
-    if (settings.skipTrello || !settings.appKey || !settings.appToken) return undefined;
+    if (settings.skipTrello || !(await hasTrelloCredentials())) return undefined;
     const boards = await repository.getBoards(true);
     const wanted = new Set<string>();
     if (settings.defaultBoardId) wanted.add(settings.defaultBoardId);
@@ -367,7 +384,7 @@ const handlers = {
   'settings:export': async ({ includeCredentials, includeRules }) => {
     const backup = await exportBackup(includeCredentials, includeRules);
     const settings = await getSettings();
-    if (!settings.skipTrello && settings.appKey && settings.appToken) {
+    if (!settings.skipTrello && (await hasTrelloCredentials())) {
       const catalog = await buildBackupCatalog(includeRules ? backup.rules : undefined);
       if (catalog) backup.catalog = catalog;
     }
@@ -378,7 +395,7 @@ const handlers = {
     let result;
     const payload = data as { rules?: Rule[]; catalog?: BackupCatalog } | null;
     const current = await getSettings();
-    const connected = !current.skipTrello && Boolean(current.appKey && current.appToken);
+    const connected = !current.skipTrello && (await hasTrelloCredentials());
     if (
       importRules !== false &&
       Array.isArray(payload?.rules) &&

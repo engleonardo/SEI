@@ -6,12 +6,40 @@ import { ConfirmDialog } from '../../../ui/components/Modal';
 import { labelColorHex, labelTextColor, TRELLO_LABEL_COLORS } from '../../../ui/utils';
 import { SectionCard, Spinner, type Notice } from './shared';
 
+
+function LabelColorPicker({
+  value,
+  onChange,
+  label,
+}: {
+  value: string;
+  onChange: (color: string) => void;
+  label: string;
+}) {
+  return (
+    <div className="sfo-label-colors" role="group" aria-label={label}>
+      {['', ...TRELLO_LABEL_COLORS].map((color) => (
+        <button
+          key={color || 'null'}
+          type="button"
+          className={`sfo-label-color${value === color ? ' is-active' : ''}`}
+          style={{ background: color ? labelColorHex(color) : 'transparent' }}
+          title={color ? color.replace(/_/g, ' ') : 'Sem cor'}
+          aria-label={color ? color.replace(/_/g, ' ') : 'Sem cor'}
+          aria-pressed={value === color}
+          onClick={() => onChange(color)}
+        >
+          {!color && <Icon name="close" size={10} />}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 interface LabelDraft {
   name: string;
   color: string;
 }
-
-const COLOR_OPTIONS = ['', ...TRELLO_LABEL_COLORS];
 
 export function LabelsSection({
   settings,
@@ -202,20 +230,11 @@ export function LabelsSection({
                           setDraft((previous) => ({ ...previous, name: event.target.value }))
                         }
                       />
-                      <select
-                        className="sfo-select"
+                      <LabelColorPicker
                         value={draft.color}
-                        aria-label="Cor da etiqueta"
-                        onChange={(event) =>
-                          setDraft((previous) => ({ ...previous, color: event.target.value }))
-                        }
-                      >
-                        {COLOR_OPTIONS.map((color) => (
-                          <option key={color || 'none'} value={color}>
-                            {color ? color.replace(/_/g, ' ') : 'Sem cor'}
-                          </option>
-                        ))}
-                      </select>
+                        label="Cor da etiqueta"
+                        onChange={(color) => setDraft((previous) => ({ ...previous, color }))}
+                      />
                       {previewChip(draft)}
                       <button
                         type="button"
@@ -237,8 +256,13 @@ export function LabelsSection({
                     </>
                   ) : (
                     <>
+                      <span
+                        className="sfo-label-row__swatch"
+                        style={{ background: labelColorHex(label.color || 'null') }}
+                        title={`Cor: ${(label.color || 'sem cor').replace(/_/g, ' ')}`}
+                        aria-hidden="true"
+                      />
                       {previewChip({ name: label.name, color: label.color || '' })}
-                      <span className="sfo-label-row__color">{label.color || 'sem cor'}</span>
                       <span style={{ flex: 1 }} />
                       <button
                         type="button"
@@ -274,20 +298,11 @@ export function LabelsSection({
                       setNewDraft((previous) => ({ ...previous, name: event.target.value }))
                     }
                   />
-                  <select
-                    className="sfo-select"
+                  <LabelColorPicker
                     value={newDraft.color}
-                    aria-label="Cor da nova etiqueta"
-                    onChange={(event) =>
-                      setNewDraft((previous) => ({ ...previous, color: event.target.value }))
-                    }
-                  >
-                    {TRELLO_LABEL_COLORS.map((color) => (
-                      <option key={color} value={color}>
-                        {color.replace(/_/g, ' ')}
-                      </option>
-                    ))}
-                  </select>
+                    label="Cor da nova etiqueta"
+                    onChange={(color) => setNewDraft((previous) => ({ ...previous, color }))}
+                  />
                   {previewChip(newDraft)}
                   <button
                     type="button"
