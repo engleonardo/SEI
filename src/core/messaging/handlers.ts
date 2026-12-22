@@ -23,6 +23,7 @@ import {
   type TargetBoardInfo,
 } from '../transfer/import-rules';
 import type { Rule } from '../domain/rules';
+import type { Settings } from '../domain/types';
 import {
   clearProcesses,
   listProcessRecords,
@@ -393,7 +394,11 @@ const handlers = {
 
   'settings:import': async ({ data, importRules, strategy }) => {
     let result;
-    const payload = data as { rules?: Rule[]; catalog?: BackupCatalog } | null;
+    const payload = data as {
+      rules?: Rule[];
+      catalog?: BackupCatalog;
+      settings?: Partial<Settings>;
+    } | null;
     const current = await getSettings();
     const connected = !current.skipTrello && (await hasTrelloCredentials());
     if (
@@ -412,7 +417,82 @@ const handlers = {
           mode,
           catalogOps,
         );
-        const imported = await importBackup(data, {
+        // Reaponta o destino padrão do backup para o quadro/lista equivalentes no destino.
+        const incomingSettings = payload.settings ?? {};
+        const sourceDefaultBoard =
+          payload.catalog.boards.find(
+            (board) => board.id === incomingSettings.defaultBoardId,
+          ) ??
+          (incomingSettings.defaultBoardName
+            ? payload.catalog.boards.find(
+                (board) =>
+                  normalizeCatalogName(board.name) ===
+                  normalizeCatalogName(incomingSettings.defaultBoardName),
+              )
+            : undefined);
+        const defaultBoardName =
+          sourceDefaultBoard?.name ?? incomingSettings.defaultBoardName ?? '';
+        let targetBoard = defaultBoardName
+          ? targetBoards.find(
+              (board) =>
+                normalizeCatalogName(board.name) === normalizeCatalogName(defaultBoardName),
+            )
+          : undefined;
+        if (!targetBoard && sourceDefaultBoard && mode === 'create') {
+          try {
+            const created = await catalogOps.createBoard(sourceDefaultBoard.name);
+            targetBoard = { id: created.id, name: created.name, lists: [], labels: [] };
+            targetBoards.push(targetBoard);
+            for (const list of sourceDefaultBoard.lists ?? []) {
+              try {
+                const createdList = await catalogOps.createList(targetBoard.id, list.name);
+                targetBoard.lists.push(createdList);
+              } catch {
+                // segue com as listas criadas
+              }
+            }
+          } catch {
+            targetBoard = undefined;
+          }
+        }
+        let targetList = targetBoard
+          ? targetBoard.lists.find(
+              (list) =>
+                normalizeCatalogName(list.name) ===
+                normalizeCatalogName(incomingSettings.defaultListName ?? ''),
+            )
+          : undefined;
+        if (
+          targetBoard &&
+          !targetList &&
+          incomingSettings.defaultListName &&
+          mode === 'create'
+        ) {
+          try {
+            const createdList = await catalogOps.createList(
+              targetBoard.id,
+              incomingSettings.defaultListName,
+            );
+            targetBoard.lists.push(createdList);
+            targetList = createdList;
+          } catch {
+            targetList = undefined;
+          }
+        }
+        const settingsForImport: Partial<Settings> = targetBoard
+          ? {
+              ...incomingSettings,
+              defaultBoardId: targetBoard.id,
+              defaultBoardName: targetBoard.name,
+              defaultListId: targetList?.id ?? '',
+              defaultListName: targetList?.name ?? '',
+            }
+          : incomingSettings;
+        const importData = {
+          ...(data as Record<string, unknown>),
+          settings: settingsForImport,
+        };
+        const imported = await importBackup(importData, {
           importRules,
           rulesOverride: mapped.rules,
         });

@@ -45,6 +45,13 @@ const SUB_TABS: Array<{ id: Tab; label: string }> = [
   { id: 'sites', label: 'Sites do SEI' },
 ];
 
+const PREF_TABS: Array<{ id: 'interface' | 'colors' | 'labels' | 'checklists'; label: string }> = [
+  { id: 'interface', label: 'Interface' },
+  { id: 'colors', label: 'Cores dos quadros' },
+  { id: 'labels', label: 'Etiquetas' },
+  { id: 'checklists', label: 'Modelos de checklist' },
+];
+
 const NAV: Array<{ id: Tab; label: string; icon: IconName }> = [
   { id: 'connection', label: 'Conexão', icon: 'settings' },
   { id: 'rules', label: 'Regras', icon: 'refresh' },
@@ -86,6 +93,9 @@ const PAGE_TITLES: Record<Tab, { title: string; subtitle: string }> = {
 
 function App() {
   const [tab, setTab] = useState<Tab>('connection');
+  const [prefTab, setPrefTab] = useState<'interface' | 'colors' | 'labels' | 'checklists'>(
+    'interface',
+  );
   const [settings, setSettings] = useState<Settings | null>(null);
   const [boards, setBoards] = useState<TrelloBoard[]>([]);
   const [connected, setConnected] = useState(false);
@@ -175,7 +185,7 @@ function App() {
       await callRpc('sync:config', { force: true }).catch(() => null);
       const current = await callRpc('settings:get', undefined);
       setSettings(current);
-      void hasBroadSiteAccess().then(setSitePermission);
+      setSitePermission(await hasBroadSiteAccess().catch(() => false));
       const status = await callRpc('auth:status', undefined).catch(() => null);
       const isConnected = status
         ? status.connected
@@ -431,20 +441,40 @@ function App() {
 
         {tab === 'preferences' && (
           <>
-            <PreferencesSection settings={settings} save={save} notify={notify} />
-            <BoardColorsSection
-              settings={settings}
-              boards={boards}
-              save={save}
-              notify={notify}
-            />
-            <LabelsSection
-              settings={settings}
-              boards={boards}
-              connected={connected && !demoMode}
-              notify={notify}
-            />
-            <ChecklistTemplatesPanel notify={notify} />
+            <div className="sfo-subtabs" role="tablist" aria-label="Preferências">
+              {PREF_TABS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={prefTab === item.id}
+                  className={`sfo-subtab${prefTab === item.id ? ' is-active' : ''}`}
+                  onClick={() => setPrefTab(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            {prefTab === 'interface' && (
+              <PreferencesSection settings={settings} save={save} notify={notify} />
+            )}
+            {prefTab === 'colors' && (
+              <BoardColorsSection
+                settings={settings}
+                boards={boards}
+                save={save}
+                notify={notify}
+              />
+            )}
+            {prefTab === 'labels' && (
+              <LabelsSection
+                settings={settings}
+                boards={boards}
+                connected={connected && !demoMode}
+                notify={notify}
+              />
+            )}
+            {prefTab === 'checklists' && <ChecklistTemplatesPanel notify={notify} />}
           </>
         )}
 

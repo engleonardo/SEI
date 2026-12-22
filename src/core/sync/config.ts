@@ -442,11 +442,28 @@ async function mergeSnapshotForPush(client: TrelloClient): Promise<RemoteConfig>
     : [];
   const useRemoteTemplates = localTemplates.length === 0 && remoteTemplates.length > 0;
 
+  const localSettings = nonEmptySettings(snapshot.settings);
+  const remoteSettings = remote.config.settings ?? {};
+  // Navegador novo (meta 0): cores padrão/vazias não podem apagar as cores reais do remoto.
+  if (
+    localSettings.boardColors &&
+    Object.keys(localSettings.boardColors).length === 0 &&
+    remoteSettings.boardColors &&
+    Object.keys(remoteSettings.boardColors).length > 0
+  ) {
+    delete localSettings.boardColors;
+  }
+  if (
+    localSettings.boardColorCards === false &&
+    typeof remoteSettings.boardColorCards === 'boolean'
+  ) {
+    delete localSettings.boardColorCards;
+  }
   const merged: RemoteConfig = {
     v: 1,
     updatedAt: Date.now(),
     rules: useRemoteRules ? remoteRules : snapshot.rules,
-    settings: { ...remote.config.settings, ...nonEmptySettings(snapshot.settings) },
+    settings: { ...remoteSettings, ...localSettings },
     templates: useRemoteTemplates ? remoteTemplates : snapshot.templates,
     seen,
   };

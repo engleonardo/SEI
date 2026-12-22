@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { browser } from 'wxt/browser';
 import type { Settings, TrelloBoard } from '../../../core/domain/types';
 import type { AuthStatus } from '../../../core/auth/session';
+import { hasBroadSiteAccess } from '../../../core/activation/permission';
 import { callRpc, errorMessage } from '../../../core/messaging/client';
 import type { LinkCandidate } from '../../../core/link/scan';
 import { Icon } from '../../../ui/icons';
@@ -34,6 +35,21 @@ export function DiagnosticsSection({
     processes: number | null;
   }>({ rules: null, templates: null, processes: null });
   const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [broadSiteAccess, setBroadSiteAccess] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    hasBroadSiteAccess()
+      .then((granted) => {
+        if (active) setBroadSiteAccess(granted);
+      })
+      .catch(() => {
+        if (active) setBroadSiteAccess(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -175,8 +191,8 @@ export function DiagnosticsSection({
 
   const siteDone =
     settings.allSites ||
-    settings.autoSeiHosts ||
-    settings.activatedOrigins.length > 0;
+    settings.activatedOrigins.length > 0 ||
+    (settings.autoSeiHosts && broadSiteAccess === true);
   const checks = [
     (() => {
       const connected = auth ? auth.connected : Boolean(settings.appKey && settings.appToken);
@@ -215,7 +231,11 @@ export function DiagnosticsSection({
         : settings.activatedOrigins.length > 0
           ? settings.activatedOrigins.join(', ')
           : settings.autoSeiHosts
-            ? 'Sites "sei" automáticos'
+            ? broadSiteAccess === null
+              ? 'Sites "sei" automáticos (verificando permissão…)'
+              : broadSiteAccess
+                ? 'Sites "sei" automáticos'
+                : 'Permissão ampla do navegador não concedida'
             : 'Nenhum site ativado',
     },
     {

@@ -126,6 +126,7 @@ export function BackupSection({
   const [preview, setPreview] = useState<BackupPreview | null>(null);
   const [importing, setImporting] = useState(false);
   const [importStrategy, setImportStrategy] = useState<'create' | 'existing'>('create');
+  const [mode, setMode] = useState<'export' | 'import'>('export');
 
   const exportSettings = async (mode: 'clipboard' | 'file') => {
     setExporting(true);
@@ -200,6 +201,28 @@ export function BackupSection({
 
   return (
     <>
+      <div className="sfo-subtabs" role="tablist" aria-label="Backup e importação">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'export'}
+          className={`sfo-subtab${mode === 'export' ? ' is-active' : ''}`}
+          onClick={() => setMode('export')}
+        >
+          Exportar
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'import'}
+          className={`sfo-subtab${mode === 'import' ? ' is-active' : ''}`}
+          onClick={() => setMode('import')}
+        >
+          Importar
+        </button>
+      </div>
+
+      {mode === 'export' && (
       <SectionCard
         title="Exportar configurações"
         subtitle="Gere um backup para levar regras, destino, sites e preferências a outro navegador ou computador."
@@ -279,7 +302,9 @@ export function BackupSection({
           </div>
         </label>
       </SectionCard>
+      )}
 
+      {mode === 'import' && (
       <SectionCard
         title="Importar configurações"
         subtitle="Restaure um backup gerado pelo SEI Flow. As configurações atuais serão substituídas."
@@ -407,7 +432,7 @@ export function BackupSection({
           </div>
         )}
       </SectionCard>
-
+      )}
     </>
   );
 }

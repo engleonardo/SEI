@@ -510,6 +510,8 @@ export function RulesSection({
     };
     const next = [...rules];
     next.splice(index + 1, 0, copy);
+    setRuleSearch('');
+    setRuleStatus('all');
     persist(next, 'Regra duplicada. Ajuste e ative quando quiser.');
   };
 
@@ -521,6 +523,9 @@ export function RulesSection({
       actions: [],
       trigger: { type: 'completed' },
     });
+    setRuleSearch('');
+    setRuleStatus('all');
+    setRuleSort('order');
     setDraftRuleId(draft.id);
     persist([...rules, draft], 'Regra criada. Escolha o gatilho e as ações.');
   };

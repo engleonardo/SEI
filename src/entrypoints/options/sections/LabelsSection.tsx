@@ -18,19 +18,17 @@ function LabelColorPicker({
 }) {
   return (
     <div className="sfo-label-colors" role="group" aria-label={label}>
-      {['', ...TRELLO_LABEL_COLORS].map((color) => (
+      {TRELLO_LABEL_COLORS.map((color) => (
         <button
-          key={color || 'null'}
+          key={color}
           type="button"
           className={`sfo-label-color${value === color ? ' is-active' : ''}`}
-          style={{ background: color ? labelColorHex(color) : 'transparent' }}
-          title={color ? color.replace(/_/g, ' ') : 'Sem cor'}
-          aria-label={color ? color.replace(/_/g, ' ') : 'Sem cor'}
+          style={{ background: labelColorHex(color) }}
+          title={color.replace(/_/g, ' ')}
+          aria-label={color.replace(/_/g, ' ')}
           aria-pressed={value === color}
           onClick={() => onChange(color)}
-        >
-          {!color && <Icon name="close" size={10} />}
-        </button>
+        />
       ))}
     </div>
   );
@@ -94,7 +92,7 @@ export function LabelsSection({
   const startEdit = (label: TrelloLabel) => {
     setCreating(false);
     setEditingId(label.id);
-    setDraft({ name: label.name || '', color: label.color || '' });
+    setDraft({ name: label.name || '', color: label.color || 'blue' });
   };
 
   const saveEdit = async () => {
@@ -105,7 +103,7 @@ export function LabelsSection({
         boardId,
         labelId: editingId,
         name: draft.name,
-        color: draft.color || 'null',
+        color: draft.color || 'blue',
       });
       setLabels((previous) =>
         previous.map((item) => (item.id === editingId ? updated : item)),
@@ -129,7 +127,7 @@ export function LabelsSection({
       const created = await callRpc('trello:create-label', {
         boardId,
         name: newDraft.name,
-        color: newDraft.color || 'null',
+        color: newDraft.color || 'blue',
       });
       setLabels((previous) => [...previous, created]);
       setNewDraft({ name: '', color: 'blue' });
