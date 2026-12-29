@@ -12,6 +12,59 @@ export function parseTooltip(onmouseover: string | null): { specification: strin
   };
 }
 
+const MAX_MARKERS = 10;
+const MAX_MARKER_LENGTH = 80;
+
+export function parseRowMetadata(
+  row: HTMLTableRowElement,
+  _anchor: HTMLAnchorElement,
+): { assignee: string; markers: string[] } {
+  let assignee = '';
+  const assignmentLink = row.querySelector<HTMLAnchorElement>('a[href*="acao=procedimento_atribuicao"]');
+  if (assignmentLink?.textContent) {
+    const raw = assignmentLink.textContent.trim();
+    const wrapped = raw.match(/^\(([^()]{2,80})\)$/);
+    assignee = (wrapped?.[1] ?? raw).trim();
+  }
+  if (!assignee) {
+    for (const cell of Array.from(row.cells)) {
+      if (cell.closest('[data-sei-flow]')) continue;
+      const text = (cell.textContent ?? '').trim();
+      const match = text.match(/^\(([^()]{2,80})\)$/);
+      if (match?.[1]) {
+        assignee = match[1].trim();
+        break;
+      }
+    }
+  }
+
+  const markers: string[] = [];
+  const seen = new Set<string>();
+  const markerNodes = row.querySelectorAll(
+    'img[src*="marcador"], a[href*="andamento_marcador"], [class*="marcador"]',
+  );
+  for (const node of Array.from(markerNodes)) {
+    if (node.closest('[data-sei-flow]')) continue;
+    const tooltip = parseTooltip(node.getAttribute('onmouseover'));
+    const candidate =
+      tooltip.processType ||
+      tooltip.specification ||
+      node.getAttribute('title') ||
+      node.getAttribute('alt') ||
+      node.getAttribute('aria-label') ||
+      '';
+    const clean = candidate.trim().slice(0, MAX_MARKER_LENGTH);
+    if (!clean) continue;
+    const key = clean.toLocaleLowerCase('pt-BR');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    markers.push(clean);
+    if (markers.length >= MAX_MARKERS) break;
+  }
+
+  return { assignee, markers };
+}
+
 export function findProcessTable(doc: Document = document): HTMLTableElement | null {
   const rows = doc.querySelectorAll('tr');
   for (const row of Array.from(rows)) {

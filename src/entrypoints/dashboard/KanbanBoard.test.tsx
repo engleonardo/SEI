@@ -16,6 +16,7 @@ const card = (id: string, name: string, idList: string): TrelloCard => ({
   idBoard: 'board-1',
   idList,
   idChecklists: [],
+  idMembers: [],
   labels: [],
   board: { id: 'board-1', name: 'DEMANDAS' },
   list: { id: idList, name: idList === 'list-a' ? 'Aguardando' : 'Demandas' },

@@ -80,4 +80,66 @@ describe('storage de regras', () => {
     });
     expect(stored?.actions[3]).toMatchObject({ type: 'moveToBottom' });
   });
+
+  it('preserva campos v2 e propriedades desconhecidas de versões futuras', async () => {
+    const { getRules, saveRules } = await import('./rules');
+    const futureRule = {
+      ...createRule({
+        trigger: {
+          type: 'dueSoon',
+          dueWithinDays: 3,
+          listIds: ['l1', 'l2'],
+          matchMode: 'any',
+          textMatch: { target: 'name', mode: 'contains', value: 'urgente' },
+          seiProcessType: 'Licitação',
+          checklistState: 'incomplete',
+          attachmentState: 'has',
+          memberState: 'specific',
+          memberIds: ['m1'],
+        },
+        actions: [
+          {
+            type: 'createFollowUpCard',
+            targetBoardId: 'b2',
+            targetListId: 'l9',
+            days: 5,
+            businessDays: true,
+            time: '09:30',
+            cloneCard: true,
+            keepSeiLinks: false,
+            text: 'Acompanhar {titulo}',
+          },
+          { type: 'stopChain' },
+        ],
+      }),
+      futureRuleField: 'keep-me',
+    } as never;
+
+    await saveRules([futureRule]);
+    const [stored] = await getRules();
+
+    expect((stored as unknown as Record<string, unknown>).futureRuleField).toBe('keep-me');
+    expect(stored?.trigger).toMatchObject({
+      type: 'dueSoon',
+      dueWithinDays: 3,
+      listIds: ['l1', 'l2'],
+      matchMode: 'any',
+      seiProcessType: 'Licitação',
+      checklistState: 'incomplete',
+      attachmentState: 'has',
+      memberState: 'specific',
+      memberIds: ['m1'],
+    });
+    expect(stored?.actions[0]).toMatchObject({
+      type: 'createFollowUpCard',
+      targetBoardId: 'b2',
+      targetListId: 'l9',
+      days: 5,
+      businessDays: true,
+      time: '09:30',
+      cloneCard: true,
+      keepSeiLinks: false,
+    });
+    expect(stored?.actions[1]).toMatchObject({ type: 'stopChain' });
+  });
 });

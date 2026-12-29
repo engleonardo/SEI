@@ -2,7 +2,7 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { browser } from 'wxt/browser';
 import { injectSeiScript } from '../core/activation/inject';
 import { openDashboardTab } from '../core/extension/dashboard-tab';
-import { handleRpc, finishAuth } from '../core/messaging/handlers';
+import { handleRpc, finishAuth, runScheduledDueRules } from '../core/messaging/handlers';
 import { isRpcRequest } from '../core/messaging/contract';
 import {
   getSettings,
@@ -55,6 +55,7 @@ async function onInstalled(details: { reason: string }): Promise<void> {
 }
 
 const CONFIG_ALARM = 'sei-flow:config-sync';
+const RULES_DUE_ALARM = 'sei-flow:rules-due-check';
 
 /** Alterações feitas dentro do SEI avisam o painel para recarregar. */
 const SYNC_MUTATION_RPCS = new Set([
@@ -96,6 +97,7 @@ async function setupAlarms(): Promise<void> {
     // Remove o alarme antigo de notificações de prazos (1.7.0 e anteriores).
     await browser.alarms.clear('sei-flow:due-check').catch(() => false);
     await browser.alarms.create(CONFIG_ALARM, { periodInMinutes: 30 });
+    await browser.alarms.create(RULES_DUE_ALARM, { periodInMinutes: 15 });
   } catch (error) {
     console.debug('[SEI Flow] Falha ao criar alarmes.', error);
   }
@@ -143,8 +145,13 @@ export default defineBackground(() => {
   });
 
   browser.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name !== CONFIG_ALARM) return;
-    void syncConfig().catch(() => undefined);
+    if (alarm.name === CONFIG_ALARM) {
+      void syncConfig().catch(() => undefined);
+      return;
+    }
+    if (alarm.name === RULES_DUE_ALARM) {
+      void runScheduledDueRules().catch(() => undefined);
+    }
   });
 
   // O dashboard é a página inicial: o ícone da extensão abre o painel.

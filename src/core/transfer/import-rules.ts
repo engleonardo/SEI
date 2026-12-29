@@ -1,4 +1,4 @@
-﻿import type { Rule, RuleAction } from '../domain/rules';
+import type { Rule, RuleAction } from '../domain/rules';
 import type { BackupCatalog, BackupCatalogBoard, BackupCatalogLabel } from '../storage/backup';
 
 export type ImportStrategy = 'create' | 'existing';
@@ -212,14 +212,35 @@ export async function mapRulesToTarget(
     const triggerListId = await mapListId(rule.trigger?.listId);
     if (triggerListId === null) failed = true;
 
-    const mappedTriggerLabels: string[] = [];
-    for (const labelId of rule.trigger?.labelIds ?? []) {
-      const mapped = await mapLabel(labelId);
-      if (!mapped) {
-        failed = true;
-        break;
+    const mappedTriggerListIds: string[] = [];
+    if (!failed && Array.isArray(rule.trigger?.listIds)) {
+      for (const listId of rule.trigger.listIds) {
+        const mapped = await mapListId(listId);
+        if (!mapped) {
+          failed = true;
+          break;
+        }
+        mappedTriggerListIds.push(mapped);
       }
-      mappedTriggerLabels.push(mapped.id);
+    }
+
+    let mappedTriggerLabelId: string | undefined;
+    if (!failed && rule.trigger?.triggerLabelId) {
+      const mapped = await mapLabel(rule.trigger.triggerLabelId);
+      if (!mapped) failed = true;
+      else mappedTriggerLabelId = mapped.id;
+    }
+
+    const mappedTriggerLabels: string[] = [];
+    if (!failed) {
+      for (const labelId of rule.trigger?.labelIds ?? []) {
+        const mapped = await mapLabel(labelId);
+        if (!mapped) {
+          failed = true;
+          break;
+        }
+        mappedTriggerLabels.push(mapped.id);
+      }
     }
 
     const mappedExcludeLabels: string[] = [];
@@ -268,6 +289,10 @@ export async function mapRulesToTarget(
       trigger: {
         ...rule.trigger,
         listId: triggerListId || undefined,
+        listIds: rule.trigger.listIds ? mappedTriggerListIds : rule.trigger.listIds,
+        triggerLabelId: rule.trigger.triggerLabelId
+          ? mappedTriggerLabelId
+          : rule.trigger.triggerLabelId,
         labelIds: rule.trigger.labelIds ? mappedTriggerLabels : rule.trigger.labelIds,
         excludeLabelIds: rule.trigger.excludeLabelIds
           ? mappedExcludeLabels

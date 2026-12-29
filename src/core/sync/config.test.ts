@@ -424,4 +424,33 @@ describe('sincronização de configurações', () => {
     expect(syncedSeen['11111.111111/2024-11']).toBe(originalUpdatedAt);
     expect(syncedSeen['22222.222222/2025-12']).toBe(seenAt);
   });
+
+  it('grava schema v: 2 e preserva campos desconhecidos vindos de versões futuras', async () => {
+    const oldUpdatedAt = Date.now() - 5_000;
+    trello.boards.push({ id: 'board-1', name: CONFIG_BOARD_NAME });
+    trello.lists.push({ id: 'list-config', name: 'config', boardId: 'board-1' });
+    trello.cards.push({
+      id: 'card-cfg',
+      name: 'config:0',
+      desc: JSON.stringify({
+        v: 3,
+        updatedAt: oldUpdatedAt,
+        rules: [],
+        settings: { defaultBoardId: 'b-1', defaultListId: 'l-1' },
+        futureFlag: { nested: true },
+      }),
+      idList: 'list-config',
+      boardId: 'board-1',
+    });
+
+    await syncConfig({ force: true });
+    await saveSettings({ defaultListId: 'l-2' });
+    await pushConfigNow();
+
+    const configCard = trello.cards.find((card) => card.name === 'config:0')!;
+    const parsed = JSON.parse(configCard.desc) as Record<string, unknown>;
+    expect(parsed.v).toBe(2);
+    expect(parsed.futureFlag).toEqual({ nested: true });
+    expect((parsed.settings as Record<string, unknown>).defaultListId).toBe('l-2');
+  });
 });

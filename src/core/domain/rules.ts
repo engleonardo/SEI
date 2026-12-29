@@ -1,15 +1,46 @@
-export type RuleTriggerType = 'created' | 'completed' | 'enterList' | 'enterAnyList' | 'seiUpdated';
+export type RuleTriggerType =
+  | 'created'
+  | 'completed'
+  | 'reopened'
+  | 'enterList'
+  | 'enterAnyList'
+  | 'seiUpdated'
+  | 'labelAdded'
+  | 'labelRemoved'
+  | 'checklistCompleted'
+  | 'dueSoon'
+  | 'overdue';
 
 /** Condição de prazo avaliada junto com o gatilho. */
-export type RuleDueState = 'any' | 'overdue' | 'today' | 'none' | 'complete';
+export type RuleDueState = 'any' | 'overdue' | 'today' | 'soon' | 'none' | 'complete';
 
 /** Como o texto é aplicado na descrição ou no nome. */
 export type RuleTextMode = 'append' | 'prepend' | 'replace';
+
+export type RuleConditionMatchMode = 'all' | 'any';
+
+export interface RuleTextMatch {
+  target: 'name' | 'description' | 'both';
+  mode: 'contains' | 'notContains' | 'startsWith';
+  value: string;
+}
+
+export type RuleChecklistState = 'any' | 'has' | 'none' | 'incomplete' | 'complete';
+export type RuleAttachmentState = 'any' | 'has' | 'none';
+export type RuleMemberState = 'any' | 'assigned' | 'unassigned' | 'specific';
 
 export interface RuleTrigger {
   type: RuleTriggerType;
   /** Lista do quadro da regra que dispara `enterList` ou filtra os demais gatilhos. */
   listId?: string;
+  /** Múltiplas listas aceitas pelo gatilho (ex.: `enterList` ou filtro de escopo). */
+  listIds?: string[];
+  /** Etiqueta específica para `labelAdded`/`labelRemoved` (vazio = qualquer etiqueta). */
+  triggerLabelId?: string;
+  /** Dias de antecedência para o gatilho `dueSoon` (padrão 2). */
+  dueWithinDays?: number;
+  /** Como combinar múltiplas condições extras: todas (`all`/E, padrão) ou qualquer uma (`any`/OU). */
+  matchMode?: RuleConditionMatchMode;
   /** Etiquetas exigidas no cartão para o gatilho. Vazio/ausente = sem condição. */
   labelIds?: string[];
   /** Etiquetas que o cartão NÃO pode ter. Vazio/ausente = sem exclusão. */
@@ -18,14 +49,35 @@ export interface RuleTrigger {
   labelMode?: 'any' | 'all';
   /** Condição de prazo combinada com o gatilho. `any`/ausente = sem condição. */
   dueState?: RuleDueState;
+  /** Condição de texto no título e/ou descrição do cartão. */
+  textMatch?: RuleTextMatch;
+  /** Substrings separadas por vírgula para tipo de processo SEI. */
+  seiProcessType?: string;
+  /** Substring para especificação do processo SEI. */
+  seiSpecification?: string;
+  /** Substrings separadas por vírgula para marcadores do SEI. */
+  seiMarker?: string;
+  /** Substrings separadas por vírgula para usuário atribuído no SEI. */
+  seiAssignee?: string;
+  /** Condição sobre checklists do cartão. */
+  checklistState?: RuleChecklistState;
+  /** Condição sobre anexos do cartão. */
+  attachmentState?: RuleAttachmentState;
+  /** Condição sobre responsáveis (membros) do cartão. */
+  memberState?: RuleMemberState;
+  /** IDs de membros exigidos quando `memberState === 'specific'`. */
+  memberIds?: string[];
 }
 
 export type RuleActionType =
   | 'moveToList'
+  | 'moveToBoard'
   | 'moveToTop'
   | 'moveToBottom'
   | 'addLabel'
   | 'removeLabel'
+  | 'addMember'
+  | 'removeMember'
   | 'setStartDate'
   | 'setDueDate'
   | 'clearDates'
@@ -33,31 +85,48 @@ export type RuleActionType =
   | 'setDescription'
   | 'setCardName'
   | 'applyChecklist'
+  | 'createFollowUpCard'
   | 'markComplete'
-  | 'reopenCard';
+  | 'reopenCard'
+  | 'archiveCard'
+  | 'stopChain';
 
 export interface RuleAction {
   type: RuleActionType;
   listId?: string;
   labelId?: string;
   labelName?: string;
+  /** Quadro de destino para `moveToBoard` ou `createFollowUpCard`. */
+  targetBoardId?: string;
+  /** Lista de destino para `moveToBoard` ou `createFollowUpCard`. */
+  targetListId?: string;
+  /** Quando `true` em `createFollowUpCard`, clona o cartão atual. */
+  cloneCard?: boolean;
+  /** Quando `false` em `createFollowUpCard`, não copia os vínculos `SEI <processo>`. */
+  keepSeiLinks?: boolean;
+  /** Membro alvo para `addMember` / `removeMember`. */
+  memberId?: string;
+  memberName?: string;
   /** Modelo de checklist (`applyChecklist`) salvo no storage local. */
   templateId?: string;
   /** Nome do modelo, usado para exibir e recuperar por nome se o ID mudar. */
   templateName?: string;
   /**
    * Dias somados à data do disparo (ou à data atual, com `fromCurrent`) nas
-   * ações `setStartDate` e `setDueDate`. `0` significa hoje.
+   * ações `setStartDate`, `setDueDate` e `createFollowUpCard`. `0` significa hoje.
    */
   days?: number;
+  /** Conta apenas dias úteis (pula sábado e domingo). */
+  businessDays?: boolean;
+  /** Horário local opcional (`HH:MM`, 24h) para ações de data. */
+  time?: string;
   /** Soma os dias à data atual do cartão em vez da data do disparo. */
   fromCurrent?: boolean;
   /** Só aplica a data se o campo estiver vazio. */
   onlyIfEmpty?: boolean;
   /**
-   * Texto do comentário, da descrição (`setDescription`) ou do nome
-   * (`setCardName`). Aceita `{processo}`, `{cartao}`, `{data}`, `{hora}`,
-   * `{lista}`, `{quadro}` e `{regra}`.
+   * Texto do comentário, da descrição (`setDescription`), do nome
+   * (`setCardName`) ou do título do cartão de acompanhamento (`createFollowUpCard`).
    */
   text?: string;
   /** Como aplicar o texto em `setDescription`/`setCardName`. */
@@ -83,17 +152,26 @@ export interface Rule {
 export const RULE_TRIGGER_LABELS: Record<RuleTriggerType, string> = {
   created: 'Ao criar o cartão',
   completed: 'Ao concluir o cartão',
+  reopened: 'Ao reabrir o cartão',
   enterList: 'Ao entrar na lista',
   enterAnyList: 'Ao entrar em qualquer lista',
   seiUpdated: 'Quando o processo SEI for atualizado',
+  labelAdded: 'Ao adicionar etiqueta',
+  labelRemoved: 'Ao remover etiqueta',
+  checklistCompleted: 'Ao concluir checklist inteira',
+  dueSoon: 'Quando o prazo estiver próximo',
+  overdue: 'Quando o cartão vencer',
 };
 
 export const RULE_ACTION_LABELS: Record<RuleActionType, string> = {
   moveToList: 'Mover para a lista',
+  moveToBoard: 'Mover para outro quadro',
   moveToTop: 'Mover para o topo',
   moveToBottom: 'Mover para o fim',
   addLabel: 'Adicionar etiqueta',
   removeLabel: 'Remover etiqueta',
+  addMember: 'Adicionar responsável',
+  removeMember: 'Remover responsável',
   setStartDate: 'Definir data de início',
   setDueDate: 'Definir data de término',
   clearDates: 'Limpar início e término',
@@ -101,8 +179,11 @@ export const RULE_ACTION_LABELS: Record<RuleActionType, string> = {
   setDescription: 'Alterar descrição do cartão',
   setCardName: 'Alterar nome do cartão',
   applyChecklist: 'Aplicar modelo de checklist',
+  createFollowUpCard: 'Criar cartão de acompanhamento',
   markComplete: 'Marcar como concluído',
   reopenCard: 'Reabrir cartão',
+  archiveCard: 'Arquivar cartão',
+  stopChain: 'Encerrar cadeia de regras',
 };
 
 /** Ações que não precisam de configuração extra na interface. */
@@ -112,19 +193,31 @@ export const RULE_ACTION_WITHOUT_OPTIONS: ReadonlySet<RuleActionType> = new Set(
   'clearDates',
   'markComplete',
   'reopenCard',
+  'archiveCard',
+  'stopChain',
 ]);
 
 /** Limite de deslocamento aceito nas ações de data, em dias. */
 export const MAX_DATE_OFFSET_DAYS = 3650;
 
+export const MAX_DUE_SOON_DAYS = 365;
+export const DEFAULT_DUE_SOON_DAYS = 2;
+
 export const RULE_COMMENT_PLACEHOLDERS = [
   '{processo}',
   '{cartao}',
+  '{titulo}',
   '{data}',
   '{hora}',
   '{lista}',
   '{quadro}',
   '{regra}',
+  '{tipo}',
+  '{especificacao}',
+  '{marcador}',
+  '{atribuido}',
+  '{prazo}',
+  '{etiquetas}',
 ] as const;
 
 export function newRuleId(): string {
@@ -204,6 +297,51 @@ function daysAreValid(value: number | undefined): boolean {
   );
 }
 
+export function isValidRuleTime(value: string | undefined): boolean {
+  if (!value) return true;
+  return /^([01]\d|2[0-3]):([0-5]\d)$/.test(value.trim());
+}
+
+export function addBusinessDays(base: Date, days: number): Date {
+  const result = new Date(base.getTime());
+  const total = normalizeDays(days);
+  if (total === 0) return result;
+  const step = total > 0 ? 1 : -1;
+  let remaining = Math.abs(total);
+  while (remaining > 0) {
+    result.setDate(result.getDate() + step);
+    const weekday = result.getDay();
+    if (weekday !== 0 && weekday !== 6) {
+      remaining -= 1;
+    }
+  }
+  return result;
+}
+
+export function triggerListIds(rule: Pick<Rule, 'trigger'>): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const push = (id: string | undefined) => {
+    if (typeof id !== 'string') return;
+    const clean = id.trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    result.push(clean);
+  };
+  if (Array.isArray(rule.trigger.listIds)) {
+    for (const id of rule.trigger.listIds) push(id);
+  }
+  push(rule.trigger.listId);
+  return result;
+}
+
+function matchesListFilter(rule: Pick<Rule, 'trigger'>, listId: string | null | undefined): boolean {
+  const lists = triggerListIds(rule);
+  if (lists.length === 0) return true;
+  if (!listId) return false;
+  return lists.includes(listId);
+}
+
 function findAction(rule: Rule, type: RuleActionType): RuleAction | undefined {
   return rule.actions.find((action) => action.type === type);
 }
@@ -220,6 +358,18 @@ export function ruleIssue(rule: Rule): string | null {
   if (uniqueLists.size > 1) {
     return 'Uma regra não pode mover para duas listas diferentes.';
   }
+
+  const boardMoves = rule.actions.filter((action) => action.type === 'moveToBoard');
+  if (boardMoves.length > 1) {
+    return 'Use apenas uma ação de mover para outro quadro por regra.';
+  }
+  if (boardMoves.some((action) => !action.targetBoardId || !action.targetListId)) {
+    return 'Escolha o quadro e a lista de destino.';
+  }
+  if (boardMoves.length > 0 && moves.length > 0) {
+    return 'Escolha mover para uma lista ou para outro quadro, não os dois.';
+  }
+
   if (
     rule.actions.some((action) => action.type === 'moveToTop') &&
     rule.actions.some((action) => action.type === 'moveToBottom')
@@ -244,13 +394,44 @@ export function ruleIssue(rule: Rule): string | null {
     return 'Uma regra não pode adicionar e remover a mesma etiqueta.';
   }
 
+  const memberActions = rule.actions.filter(
+    (action) => action.type === 'addMember' || action.type === 'removeMember',
+  );
+  if (memberActions.some((action) => !action.memberId)) {
+    return 'Escolha o responsável da ação.';
+  }
+  const addMemberIds = new Set(
+    rule.actions
+      .filter((action) => action.type === 'addMember' && action.memberId)
+      .map((action) => action.memberId as string),
+  );
+  if (
+    rule.actions.some(
+      (action) =>
+        action.type === 'removeMember' && action.memberId && addMemberIds.has(action.memberId),
+    )
+  ) {
+    return 'Uma regra não pode adicionar e remover o mesmo responsável.';
+  }
+
   const excludedIds = new Set(rule.trigger.excludeLabelIds ?? []);
   if ((rule.trigger.labelIds ?? []).some((id) => excludedIds.has(id))) {
     return 'Uma etiqueta não pode estar ao mesmo tempo em “Com” e “Sem”.';
   }
 
-  if (rule.trigger.type === 'enterList' && !rule.trigger.listId) {
+  if (rule.trigger.type === 'enterList' && triggerListIds(rule).length === 0) {
     return 'Escolha a lista que dispara a regra.';
+  }
+
+  if (rule.trigger.type === 'dueSoon') {
+    const within = rule.trigger.dueWithinDays ?? DEFAULT_DUE_SOON_DAYS;
+    if (!Number.isFinite(within) || within < 0 || within > MAX_DUE_SOON_DAYS) {
+      return `Use entre 0 e ${MAX_DUE_SOON_DAYS} dias para o aviso de prazo próximo.`;
+    }
+  }
+
+  if (rule.trigger.memberState === 'specific' && (!rule.trigger.memberIds || rule.trigger.memberIds.length === 0)) {
+    return 'Escolha ao menos um responsável na condição de membros.';
   }
 
   for (const type of ['setDescription', 'setCardName'] as const) {
@@ -277,11 +458,30 @@ export function ruleIssue(rule: Rule): string | null {
   if (!daysAreValid(start?.days) || !daysAreValid(due?.days)) {
     return `Use um número de dias entre -${MAX_DATE_OFFSET_DAYS} e ${MAX_DATE_OFFSET_DAYS}.`;
   }
-  if (start && due && normalizeDays(start.days) > normalizeDays(due.days)) {
+  if (!isValidRuleTime(start?.time) || !isValidRuleTime(due?.time)) {
+    return 'Use um horário válido no formato HH:MM.';
+  }
+  if (
+    start &&
+    due &&
+    Boolean(start.businessDays) === Boolean(due.businessDays) &&
+    normalizeDays(start.days) > normalizeDays(due.days)
+  ) {
     return 'A data de início não pode ser posterior à data de término.';
   }
   if (findAction(rule, 'clearDates') && (start || due)) {
     return 'Use “Limpar início e término” sozinho, sem definir datas na mesma regra.';
+  }
+
+  const followUps = rule.actions.filter((action) => action.type === 'createFollowUpCard');
+  if (followUps.some((action) => !action.targetListId)) {
+    return 'Escolha a lista de destino para o cartão de acompanhamento.';
+  }
+  if (followUps.some((action) => !daysAreValid(action.days))) {
+    return `Use um número de dias entre -${MAX_DATE_OFFSET_DAYS} e ${MAX_DATE_OFFSET_DAYS}.`;
+  }
+  if (followUps.some((action) => !isValidRuleTime(action.time))) {
+    return 'Use um horário válido no formato HH:MM.';
   }
 
   const comments = rule.actions.filter((action) => action.type === 'addComment');
@@ -298,6 +498,13 @@ export function ruleIssue(rule: Rule): string | null {
   );
   if (completes.length > 1) {
     return 'Escolha apenas uma ação de conclusão por regra.';
+  }
+
+  if (rule.actions.filter((action) => action.type === 'archiveCard').length > 1) {
+    return 'Use apenas uma ação de arquivar por regra.';
+  }
+  if (rule.actions.filter((action) => action.type === 'stopChain').length > 1) {
+    return 'Use apenas uma ação de encerrar cadeia por regra.';
   }
 
   return null;
@@ -318,12 +525,9 @@ function labelConditionBlocked(
   return Array.from(include).every((id) => excludedByOther.has(id));
 }
 
-/**
- * As condições de etiqueta e prazo das duas regras permitem que um mesmo
- * cartão atenda às duas? Regras com filtros de etiqueta diferentes e sem
- * etiqueta em comum miram grupos distintos de cartões e não geram aviso.
- */
 function conditionsCanOverlap(first: Rule, second: Rule): boolean {
+  if (first.trigger.matchMode === 'any' || second.trigger.matchMode === 'any') return true;
+
   const firstInclude = new Set(first.trigger.labelIds ?? []);
   const secondInclude = new Set(second.trigger.labelIds ?? []);
   const firstExclude = new Set(first.trigger.excludeLabelIds ?? []);
@@ -342,14 +546,30 @@ function conditionsCanOverlap(first: Rule, second: Rule): boolean {
   const firstDue = first.trigger.dueState ?? 'any';
   const secondDue = second.trigger.dueState ?? 'any';
   if (firstDue !== 'any' && secondDue !== 'any' && firstDue !== secondDue) {
-    // Prazos mutuamente exclusivos (atrasado, hoje, sem prazo ou concluído).
-    // "concluído" e "sem prazo" podem coexistir, pois a conclusão não exige data.
     const pair = new Set([firstDue, secondDue]);
     const completeAndNone = pair.size === 2 && pair.has('complete') && pair.has('none');
-    if (!completeAndNone) return false;
+    const todayAndSoon = pair.size === 2 && pair.has('today') && pair.has('soon');
+    if (!completeAndNone && !todayAndSoon) return false;
   }
 
   return true;
+}
+
+function listsCanOverlap(first: Rule, second: Rule): boolean {
+  const firstLists = triggerListIds(first);
+  const secondLists = triggerListIds(second);
+  if (firstLists.length === 0 || secondLists.length === 0) return true;
+  return firstLists.some((id) => secondLists.includes(id));
+}
+
+function destinationKey(rule: Rule): string | null {
+  const boardMove = rule.actions.find(
+    (action) => action.type === 'moveToBoard' && action.targetBoardId && action.targetListId,
+  );
+  if (boardMove) return `board:${boardMove.targetBoardId}:${boardMove.targetListId}`;
+  const move = rule.actions.find((action) => action.type === 'moveToList' && action.listId);
+  if (move) return `list:${move.listId}`;
+  return null;
 }
 
 /**
@@ -370,23 +590,21 @@ export function ruleConflicts(rules: Rule[]): Record<string, string[]> {
       const second = enabled[otherIndex];
       if (!second || first.boardId !== second.boardId) continue;
       if (first.trigger.type !== second.trigger.type) continue;
-      const firstList = first.trigger.listId ?? '';
-      const secondList = second.trigger.listId ?? '';
-      if (firstList && secondList && firstList !== secondList) continue;
+      if (!listsCanOverlap(first, second)) continue;
       if (!conditionsCanOverlap(first, second)) continue;
 
       const firstName = first.name || 'Nova regra';
       const secondName = second.name || 'Nova regra';
 
-      const firstMove = first.actions.find(
-        (action) => action.type === 'moveToList' && action.listId,
-      )?.listId;
-      const secondMove = second.actions.find(
-        (action) => action.type === 'moveToList' && action.listId,
-      )?.listId;
-      if (firstMove && secondMove && firstMove !== secondMove) {
-        push(first.id, `Também move cartões para outra lista em “${secondName}”.`);
-        push(second.id, `Também move cartões para outra lista em “${firstName}”.`);
+      const firstDest = destinationKey(first);
+      const secondDest = destinationKey(second);
+      if (firstDest && secondDest && firstDest !== secondDest) {
+        const label =
+          firstDest.startsWith('board:') || secondDest.startsWith('board:')
+            ? 'outra lista ou quadro'
+            : 'outra lista';
+        push(first.id, `Também move cartões para ${label} em “${secondName}”.`);
+        push(second.id, `Também move cartões para ${label} em “${firstName}”.`);
       }
 
       const firstAdds = new Set(
@@ -418,6 +636,35 @@ export function ruleConflicts(rules: Rule[]): Record<string, string[]> {
         push(first.id, `Remove uma etiqueta que “${secondName}” adiciona.`);
       }
 
+      const firstAddMembers = new Set(
+        first.actions
+          .filter((action) => action.type === 'addMember' && action.memberId)
+          .map((action) => action.memberId as string),
+      );
+      const secondRemoveMembers = new Set(
+        second.actions
+          .filter((action) => action.type === 'removeMember' && action.memberId)
+          .map((action) => action.memberId as string),
+      );
+      if (Array.from(firstAddMembers).some((id) => secondRemoveMembers.has(id))) {
+        push(first.id, `Adiciona um responsável que “${secondName}” remove.`);
+        push(second.id, `Remove um responsável que “${firstName}” adiciona.`);
+      }
+      const secondAddMembers = new Set(
+        second.actions
+          .filter((action) => action.type === 'addMember' && action.memberId)
+          .map((action) => action.memberId as string),
+      );
+      const firstRemoveMembers = new Set(
+        first.actions
+          .filter((action) => action.type === 'removeMember' && action.memberId)
+          .map((action) => action.memberId as string),
+      );
+      if (Array.from(secondAddMembers).some((id) => firstRemoveMembers.has(id))) {
+        push(second.id, `Adiciona um responsável que “${firstName}” remove.`);
+        push(first.id, `Remove um responsável que “${secondName}” adiciona.`);
+      }
+
       const firstCompletes = first.actions.some((action) => action.type === 'markComplete');
       const secondReopens = second.actions.some((action) => action.type === 'reopenCard');
       if (firstCompletes && secondReopens) {
@@ -430,6 +677,17 @@ export function ruleConflicts(rules: Rule[]): Record<string, string[]> {
       ) {
         push(second.id, `Conclui o cartão enquanto “${firstName}” o reabre.`);
         push(first.id, `Reabre o cartão enquanto “${secondName}” o conclui.`);
+      }
+
+      const firstArchives = first.actions.some((action) => action.type === 'archiveCard');
+      const secondArchives = second.actions.some((action) => action.type === 'archiveCard');
+      if (firstArchives && !secondArchives && secondDest) {
+        push(first.id, `Arquiva o cartão enquanto “${secondName}” o move.`);
+        push(second.id, `Move o cartão enquanto “${firstName}” o arquiva.`);
+      }
+      if (secondArchives && !firstArchives && firstDest) {
+        push(second.id, `Arquiva o cartão enquanto “${firstName}” o move.`);
+        push(first.id, `Move o cartão enquanto “${secondName}” o arquiva.`);
       }
 
       const firstClears = first.actions.some((action) => action.type === 'clearDates');
@@ -452,7 +710,11 @@ export function ruleConflicts(rules: Rule[]): Record<string, string[]> {
 
       const firstDescription = first.actions.find((action) => action.type === 'setDescription');
       const secondDescription = second.actions.find((action) => action.type === 'setDescription');
-      if (firstDescription && secondDescription && (firstDescription.mode === 'replace' || secondDescription.mode === 'replace')) {
+      if (
+        firstDescription &&
+        secondDescription &&
+        (firstDescription.mode === 'replace' || secondDescription.mode === 'replace')
+      ) {
         push(first.id, `Altera a descrição junto com “${secondName}”.`);
         push(second.id, `Altera a descrição junto com “${firstName}”.`);
       }
@@ -473,9 +735,41 @@ export function ruleConflicts(rules: Rule[]): Record<string, string[]> {
 }
 
 export interface RuleEvent {
-  kind: 'created' | 'completed' | 'moved' | 'seiUpdated';
+  kind:
+    | 'created'
+    | 'completed'
+    | 'reopened'
+    | 'moved'
+    | 'seiUpdated'
+    | 'labelAdded'
+    | 'labelRemoved'
+    | 'checklistCompleted'
+    | 'dueSoon'
+    | 'overdue';
   fromListId?: string | null;
   toListId?: string | null;
+  labelId?: string | null;
+}
+
+export interface RuleProcessMeta {
+  processType?: string;
+  specification?: string;
+  markers?: string[];
+  assignee?: string;
+  unread?: boolean;
+}
+
+export interface RuleEvalContext {
+  now?: Date;
+  seiUnread?: boolean;
+  processRecords?: RuleProcessMeta[];
+}
+
+export interface RuleConditionCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
 }
 
 export interface RuleRunMove {
@@ -483,12 +777,21 @@ export interface RuleRunMove {
   cardName: string;
   fromListId: string;
   toListId: string;
+  fromBoardId?: string;
+  toBoardId?: string;
 }
 
 export interface RuleRunLabel {
   cardId: string;
   cardName: string;
   labelId: string;
+  added: boolean;
+}
+
+export interface RuleRunMember {
+  cardId: string;
+  cardName: string;
+  memberId: string;
   added: boolean;
 }
 
@@ -523,11 +826,22 @@ export interface RuleRunText {
   next: string;
 }
 
+export interface RuleRunArchive {
+  cardId: string;
+  cardName: string;
+}
+
+export interface RuleRunCreatedCard {
+  cardId: string;
+  cardName: string;
+}
+
 export interface RuleRun {
   id: string;
   at: number;
   ruleId: string;
   ruleName: string;
+  source?: 'manual' | 'auto';
   moves: RuleRunMove[];
   labels: RuleRunLabel[];
   dates: RuleRunDate[];
@@ -535,6 +849,9 @@ export interface RuleRun {
   completes: RuleRunComplete[];
   descriptions: RuleRunText[];
   names: RuleRunText[];
+  members?: RuleRunMember[];
+  archived?: RuleRunArchive[];
+  createdCards?: RuleRunCreatedCard[];
 }
 
 export function ruleRunCardCount(run: RuleRun): number {
@@ -546,6 +863,9 @@ export function ruleRunCardCount(run: RuleRun): number {
   for (const complete of run.completes ?? []) ids.add(complete.cardId);
   for (const description of run.descriptions ?? []) ids.add(description.cardId);
   for (const name of run.names ?? []) ids.add(name.cardId);
+  for (const member of run.members ?? []) ids.add(member.cardId);
+  for (const archived of run.archived ?? []) ids.add(archived.cardId);
+  for (const created of run.createdCards ?? []) ids.add(created.cardId);
   return ids.size;
 }
 
@@ -558,7 +878,10 @@ export function ruleRunChangeCount(run: RuleRun): number {
     (run.comments?.length ?? 0) +
     (run.completes?.length ?? 0) +
     (run.descriptions?.length ?? 0) +
-    (run.names?.length ?? 0)
+    (run.names?.length ?? 0) +
+    (run.members?.length ?? 0) +
+    (run.archived?.length ?? 0) +
+    (run.createdCards?.length ?? 0)
   );
 }
 
@@ -611,77 +934,410 @@ export function ruleDueMatches(
   if (card.dueComplete) return false;
   const due = new Date(card.due);
   if (Number.isNaN(due.getTime())) return false;
-  if (state === 'overdue') return startOfLocalDay(due) < startOfLocalDay(now);
-  if (state === 'today') return startOfLocalDay(due) === startOfLocalDay(now);
+  const dueDay = startOfLocalDay(due);
+  const today = startOfLocalDay(now);
+  if (state === 'overdue') return dueDay < today;
+  if (state === 'today') return dueDay === today;
+  if (state === 'soon') {
+    const limit = today + 7 * 86_400_000;
+    return dueDay >= today && dueDay <= limit;
+  }
   return true;
+}
+
+function isDueSoon(
+  card: { due?: string | null; dueComplete?: boolean },
+  withinDays: number,
+  now: Date,
+): boolean {
+  if (!card.due || card.dueComplete) return false;
+  const due = new Date(card.due);
+  if (Number.isNaN(due.getTime())) return false;
+  const days = Math.max(0, Math.min(MAX_DUE_SOON_DAYS, Math.trunc(withinDays)));
+  const dueDay = startOfLocalDay(due);
+  const today = startOfLocalDay(now);
+  return dueDay >= today && dueDay <= today + days * 86_400_000;
+}
+
+function isOverdue(
+  card: { due?: string | null; dueComplete?: boolean },
+  now: Date,
+): boolean {
+  if (!card.due || card.dueComplete) return false;
+  const due = new Date(card.due);
+  if (Number.isNaN(due.getTime())) return false;
+  return startOfLocalDay(due) < startOfLocalDay(now);
+}
+
+function normalizeText(value: string | undefined | null): string {
+  return (value ?? '')
+    .trim()
+    .normalize('NFD')
+    .replace(/\p{Diacritic}/gu, '')
+    .toLowerCase();
+}
+
+function splitTerms(value: string | undefined): string[] {
+  return (value ?? '')
+    .split(',')
+    .map((term) => normalizeText(term))
+    .filter(Boolean);
+}
+
+export interface EvaluatableRuleCard {
+  idBoard: string;
+  idList: string;
+  links: string[];
+  name?: string;
+  description?: string;
+  labels?: Array<{ id: string; name?: string }>;
+  idMembers?: string[];
+  due?: string | null;
+  dueComplete?: boolean;
+  hasChecklist?: boolean;
+  checklistItems?: number;
+  checklistChecked?: number;
+  attachmentCount?: number;
+}
+
+function checkTextMatch(match: RuleTextMatch, card: EvaluatableRuleCard): boolean {
+  const needle = normalizeText(match.value);
+  if (!needle) return true;
+  const targets: string[] = [];
+  if (match.target === 'name' || match.target === 'both') targets.push(normalizeText(card.name));
+  if (match.target === 'description' || match.target === 'both') {
+    targets.push(normalizeText(card.description));
+  }
+  if (match.mode === 'notContains') {
+    return targets.every((text) => !text.includes(needle));
+  }
+  if (match.mode === 'startsWith') {
+    return targets.some((text) => text.startsWith(needle));
+  }
+  return targets.some((text) => text.includes(needle));
+}
+
+function checkChecklistState(state: RuleChecklistState, card: EvaluatableRuleCard): boolean {
+  const total = card.checklistItems ?? 0;
+  const checked = card.checklistChecked ?? 0;
+  const has = Boolean(card.hasChecklist) || total > 0;
+  switch (state) {
+    case 'any':
+      return true;
+    case 'has':
+      return has;
+    case 'none':
+      return !has;
+    case 'incomplete':
+      return total > 0 && checked < total;
+    case 'complete':
+      return total > 0 && checked >= total;
+  }
+}
+
+function checkAttachmentState(state: RuleAttachmentState, card: EvaluatableRuleCard): boolean {
+  const count = card.attachmentCount ?? 0;
+  if (state === 'has') return count > 0;
+  if (state === 'none') return count === 0;
+  return true;
+}
+
+function checkMemberState(
+  state: RuleMemberState,
+  memberIds: string[] | undefined,
+  card: EvaluatableRuleCard,
+): boolean {
+  const assigned = card.idMembers ?? [];
+  if (state === 'assigned') return assigned.length > 0;
+  if (state === 'unassigned') return assigned.length === 0;
+  if (state === 'specific') {
+    const wanted = (memberIds ?? []).filter(Boolean);
+    return wanted.length > 0 && wanted.some((id) => assigned.includes(id));
+  }
+  return true;
+}
+
+export function evaluateRuleConditions(
+  rule: Rule,
+  card: EvaluatableRuleCard,
+  context: RuleEvalContext = {},
+): { passed: boolean; checks: RuleConditionCheck[] } {
+  const checks: RuleConditionCheck[] = [];
+  const now = context.now ?? new Date();
+  const cardLabels = new Set((card.labels ?? []).map((label) => label.id));
+
+  const includeIds = triggerLabelIds(rule);
+  if (includeIds.length > 0) {
+    const passed =
+      rule.trigger.labelMode === 'all'
+        ? includeIds.every((id) => cardLabels.has(id))
+        : includeIds.some((id) => cardLabels.has(id));
+    checks.push({
+      id: 'labelIds',
+      label: 'Com etiquetas',
+      passed,
+      detail: passed ? 'Etiquetas exigidas presentes' : 'Falta etiqueta exigida',
+    });
+  }
+
+  const excludeIds = triggerExcludeLabelIds(rule);
+  if (excludeIds.length > 0) {
+    const passed = !excludeIds.some((id) => cardLabels.has(id));
+    checks.push({
+      id: 'excludeLabelIds',
+      label: 'Sem etiquetas',
+      passed,
+      detail: passed ? 'Nenhuma etiqueta proibida presente' : 'Cartão possui etiqueta proibida',
+    });
+  }
+
+  const dueState = rule.trigger.dueState ?? 'any';
+  if (dueState !== 'any') {
+    const passed = ruleDueMatches(rule, card, now);
+    checks.push({
+      id: 'dueState',
+      label: 'Prazo',
+      passed,
+      detail: passed ? 'Prazo atende à condição' : 'Prazo não atende à condição',
+    });
+  }
+
+  const textMatch = rule.trigger.textMatch;
+  if (textMatch && textMatch.value.trim()) {
+    const passed = checkTextMatch(textMatch, card);
+    checks.push({
+      id: 'textMatch',
+      label: 'Texto no cartão',
+      passed,
+      detail: passed ? `Texto corresponde a "${textMatch.value}"` : `Texto não corresponde a "${textMatch.value}"`,
+    });
+  }
+
+  const processRecords = context.processRecords ?? [];
+
+  const typeTerms = splitTerms(rule.trigger.seiProcessType);
+  if (typeTerms.length > 0) {
+    const passed = processRecords.some((record) => {
+      const value = normalizeText(record.processType);
+      return value && typeTerms.some((term) => value.includes(term));
+    });
+    checks.push({
+      id: 'seiProcessType',
+      label: 'Tipo SEI',
+      passed,
+      detail: passed ? 'Tipo do processo SEI corresponde' : 'Tipo do processo SEI não corresponde',
+    });
+  }
+
+  const specTerm = normalizeText(rule.trigger.seiSpecification);
+  if (specTerm) {
+    const passed = processRecords.some((record) =>
+      normalizeText(record.specification).includes(specTerm),
+    );
+    checks.push({
+      id: 'seiSpecification',
+      label: 'Especificação SEI',
+      passed,
+      detail: passed ? 'Especificação do processo corresponde' : 'Especificação do processo não corresponde',
+    });
+  }
+
+  const markerTerms = splitTerms(rule.trigger.seiMarker);
+  if (markerTerms.length > 0) {
+    const passed = processRecords.some((record) =>
+      (record.markers ?? []).some((marker) => {
+        const value = normalizeText(marker);
+        return markerTerms.some((term) => value.includes(term));
+      }),
+    );
+    checks.push({
+      id: 'seiMarker',
+      label: 'Marcador SEI',
+      passed,
+      detail: passed ? 'Marcador do processo corresponde' : 'Marcador do processo não corresponde',
+    });
+  }
+
+  const assigneeTerms = splitTerms(rule.trigger.seiAssignee);
+  if (assigneeTerms.length > 0) {
+    const passed = processRecords.some((record) => {
+      const value = normalizeText(record.assignee);
+      return value && assigneeTerms.some((term) => value.includes(term));
+    });
+    checks.push({
+      id: 'seiAssignee',
+      label: 'Atribuído no SEI',
+      passed,
+      detail: passed ? 'Usuário atribuído no SEI corresponde' : 'Usuário atribuído no SEI não corresponde',
+    });
+  }
+
+  const checklistState = rule.trigger.checklistState ?? 'any';
+  if (checklistState !== 'any') {
+    const passed = checkChecklistState(checklistState, card);
+    checks.push({
+      id: 'checklistState',
+      label: 'Checklist',
+      passed,
+      detail: passed ? 'Checklist atende à condição' : 'Checklist não atende à condição',
+    });
+  }
+
+  const attachmentState = rule.trigger.attachmentState ?? 'any';
+  if (attachmentState !== 'any') {
+    const passed = checkAttachmentState(attachmentState, card);
+    checks.push({
+      id: 'attachmentState',
+      label: 'Anexos',
+      passed,
+      detail: passed ? 'Anexos atendem à condição' : 'Anexos não atendem à condição',
+    });
+  }
+
+  const memberState = rule.trigger.memberState ?? 'any';
+  if (memberState !== 'any') {
+    const passed = checkMemberState(memberState, rule.trigger.memberIds, card);
+    checks.push({
+      id: 'memberState',
+      label: 'Membros',
+      passed,
+      detail: passed ? 'Responsáveis atendem à condição' : 'Responsáveis não atendem à condição',
+    });
+  }
+
+  if (checks.length === 0) return { passed: true, checks };
+  const mode = rule.trigger.matchMode ?? 'all';
+  const passed =
+    mode === 'any' ? checks.some((check) => check.passed) : checks.every((check) => check.passed);
+  return { passed, checks };
 }
 
 export function ruleMatches(
   rule: Rule,
   event: RuleEvent,
-  card: {
-    idBoard: string;
-    idList: string;
-    links: string[];
-    labels?: Array<{ id: string }>;
-    due?: string | null;
-    dueComplete?: boolean;
-  },
+  card: EvaluatableRuleCard,
+  context: RuleEvalContext = {},
 ): boolean {
   if (!rule.enabled) return false;
   if (rule.requiresSeiLink !== false && card.links.length === 0) return false;
   if (!rule.boardId || card.idBoard !== rule.boardId) return false;
   if (ruleIssue(rule)) return false;
-  if (!ruleLabelMatches(rule, card)) return false;
-  if (!ruleDueMatches(rule, card)) return false;
+  if (!evaluateRuleConditions(rule, card, context).passed) return false;
 
   switch (rule.trigger.type) {
     case 'created':
-      return event.kind === 'created' && (!rule.trigger.listId || card.idList === rule.trigger.listId);
+      return event.kind === 'created' && matchesListFilter(rule, card.idList);
     case 'completed':
-      return event.kind === 'completed' && (!rule.trigger.listId || card.idList === rule.trigger.listId);
+      return event.kind === 'completed' && matchesListFilter(rule, card.idList);
+    case 'reopened':
+      return event.kind === 'reopened' && matchesListFilter(rule, card.idList);
     case 'enterList':
-      return (event.kind === 'moved' || event.kind === 'created') && event.toListId === rule.trigger.listId;
+      return (
+        (event.kind === 'moved' || event.kind === 'created') &&
+        matchesListFilter(rule, event.toListId)
+      );
     case 'enterAnyList':
       return (
         (event.kind === 'moved' || event.kind === 'created') &&
         Boolean(event.toListId) &&
-        (!rule.trigger.listId || event.toListId === rule.trigger.listId)
+        matchesListFilter(rule, event.toListId)
       );
     case 'seiUpdated':
-      if (event.kind !== 'seiUpdated') return false;
-      return rule.trigger.listId ? card.idList === rule.trigger.listId : true;
+      return event.kind === 'seiUpdated' && matchesListFilter(rule, card.idList);
+    case 'labelAdded':
+      return (
+        event.kind === 'labelAdded' &&
+        matchesListFilter(rule, card.idList) &&
+        (!rule.trigger.triggerLabelId || event.labelId === rule.trigger.triggerLabelId)
+      );
+    case 'labelRemoved':
+      return (
+        event.kind === 'labelRemoved' &&
+        matchesListFilter(rule, card.idList) &&
+        (!rule.trigger.triggerLabelId || event.labelId === rule.trigger.triggerLabelId)
+      );
+    case 'checklistCompleted':
+      return event.kind === 'checklistCompleted' && matchesListFilter(rule, card.idList);
+    case 'dueSoon':
+      return (
+        event.kind === 'dueSoon' &&
+        matchesListFilter(rule, card.idList) &&
+        isDueSoon(card, rule.trigger.dueWithinDays ?? DEFAULT_DUE_SOON_DAYS, context.now ?? new Date())
+      );
+    case 'overdue':
+      return (
+        event.kind === 'overdue' &&
+        matchesListFilter(rule, card.idList) &&
+        isOverdue(card, context.now ?? new Date())
+      );
     default:
       return false;
   }
 }
 
-/** Data (ISO) usada pelas ações de início/término, ao meio-dia local. */
-export function ruleDate(days = 0, base = new Date()): string {
-  const date = new Date(base.getFullYear(), base.getMonth(), base.getDate(), 12, 0, 0, 0);
-  date.setDate(date.getDate() + normalizeDays(days));
-  return date.toISOString();
+export interface RuleDateOptions {
+  businessDays?: boolean;
+  time?: string;
 }
 
-export function ruleDateLabel(days = 0): string {
+/** Data (ISO) usada pelas ações de início/término, ao meio-dia local por padrão. */
+export function ruleDate(days = 0, base = new Date(), options: RuleDateOptions = {}): string {
+  const shifted = options.businessDays
+    ? addBusinessDays(base, days)
+    : (() => {
+        const next = new Date(base.getFullYear(), base.getMonth(), base.getDate(), 12, 0, 0, 0);
+        next.setDate(next.getDate() + normalizeDays(days));
+        return next;
+      })();
+
+  const time = options.time?.trim();
+  if (time && isValidRuleTime(time)) {
+    const [hours, minutes] = time.split(':').map(Number);
+    shifted.setHours(hours ?? 12, minutes ?? 0, 0, 0);
+  } else if (options.businessDays) {
+    shifted.setHours(12, 0, 0, 0);
+  }
+  return shifted.toISOString();
+}
+
+export function ruleDateLabel(days = 0, options: RuleDateOptions = {}): string {
   const value = normalizeDays(days);
-  if (value === 0) return 'hoje';
-  if (value === 1) return 'amanhã';
-  if (value === -1) return 'ontem';
-  return value > 0 ? `em ${value} dias` : `há ${Math.abs(value)} dias`;
+  const unit = options.businessDays
+    ? Math.abs(value) === 1
+      ? 'dia útil'
+      : 'dias úteis'
+    : Math.abs(value) === 1
+      ? 'dia'
+      : 'dias';
+  const timeSuffix = options.time && isValidRuleTime(options.time) ? ` às ${options.time.trim()}` : '';
+  if (value === 0) return `hoje${timeSuffix}`;
+  if (value === 1 && !options.businessDays) return `amanhã${timeSuffix}`;
+  if (value === -1 && !options.businessDays) return `ontem${timeSuffix}`;
+  return value > 0
+    ? `em ${value} ${unit}${timeSuffix}`
+    : `há ${Math.abs(value)} ${unit}${timeSuffix}`;
 }
 
-/** Mesmo dia do calendário local? Usado para não repetir a ação de data. */
-export function ruleDateMatches(value: string | null | undefined, days = 0, base = new Date()): boolean {
+/** Mesmo dia do calendário local (e horário, quando configurado)? */
+export function ruleDateMatches(
+  value: string | null | undefined,
+  days = 0,
+  base = new Date(),
+  options: RuleDateOptions = {},
+): boolean {
   if (!value) return false;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return false;
-  const target = new Date(base.getFullYear(), base.getMonth(), base.getDate() + normalizeDays(days));
-  return (
+  const target = new Date(ruleDate(days, base, options));
+  const sameDay =
     date.getFullYear() === target.getFullYear() &&
     date.getMonth() === target.getMonth() &&
-    date.getDate() === target.getDate()
-  );
+    date.getDate() === target.getDate();
+  if (!sameDay) return false;
+  if (options.time && isValidRuleTime(options.time)) {
+    return date.getHours() === target.getHours() && date.getMinutes() === target.getMinutes();
+  }
+  return true;
 }
 
 export interface RuleCommentContext {
@@ -690,37 +1346,60 @@ export interface RuleCommentContext {
   boardName?: string;
   listName?: string;
   ruleName?: string;
+  processType?: string;
+  specification?: string;
+  markers?: string[];
+  assignee?: string;
+  due?: string | null;
+  labelNames?: string[];
   now?: Date;
 }
 
-/** Troca os marcadores do comentário pelos dados do cartão. */
+/** Troca os marcadores do comentário/texto pelos dados do cartão e processo SEI. */
 export function renderRuleComment(text: string, context: RuleCommentContext = {}): string {
   const now = context.now ?? new Date();
+  let formattedDue = '';
+  if (context.due) {
+    const dueDate = new Date(context.due);
+    if (!Number.isNaN(dueDate.getTime())) {
+      formattedDue = dueDate.toLocaleDateString('pt-BR');
+    }
+  }
   const values: Record<string, string> = {
     processo: context.processNumber ?? '',
     cartao: context.cardName ?? '',
+    titulo: context.cardName ?? '',
     quadro: context.boardName ?? '',
     lista: context.listName ?? '',
     regra: context.ruleName ?? '',
+    tipo: context.processType ?? '',
+    especificacao: context.specification ?? '',
+    marcador: (context.markers ?? []).join(', '),
+    atribuido: context.assignee ?? '',
+    prazo: formattedDue,
+    etiquetas: (context.labelNames ?? []).join(', '),
     data: now.toLocaleDateString('pt-BR'),
     hora: now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
   };
   return text
     .replace(
-      /\{(processo|cartao|quadro|lista|regra|data|hora)\}/gi,
+      /\{(processo|cartao|titulo|quadro|lista|regra|tipo|especificacao|marcador|atribuido|prazo|etiquetas|data|hora)\}/gi,
       (_match, key: string) => values[key.toLowerCase()] ?? '',
     )
     .trim();
 }
 
 export interface RuleCardState {
+  idBoard?: string;
   idList: string;
   labels: Array<{ id: string }>;
+  idMembers?: string[];
   name?: string;
   description?: string;
   start?: string | null;
   due?: string | null;
   dueComplete?: boolean;
+  closed?: boolean;
 }
 
 /**
@@ -761,8 +1440,11 @@ function dateTargetMatches(
 ): boolean {
   if (action.onlyIfEmpty && value) return true;
   const base = action.fromCurrent && value ? new Date(value) : now;
-  if (Number.isNaN(base.getTime())) return false;
-  return ruleDateMatches(value, action.days, base);
+  const safeBase = Number.isNaN(base.getTime()) ? now : base;
+  return ruleDateMatches(value, action.days, safeBase, {
+    businessDays: action.businessDays,
+    time: action.time,
+  });
 }
 
 /** Verifica se a regra ainda mudaria algo no cartão. Usado no "Aplicar agora". */
@@ -772,12 +1454,24 @@ export function ruleWouldChange(rule: Rule, card: RuleCardState, now = new Date(
       if (card.idList !== action.listId) return true;
       continue;
     }
+    if (action.type === 'moveToBoard' && action.targetBoardId && action.targetListId) {
+      if (card.idBoard !== action.targetBoardId || card.idList !== action.targetListId) return true;
+      continue;
+    }
     if (action.type === 'addLabel' && action.labelId) {
       if (!card.labels.some((label) => label.id === action.labelId)) return true;
       continue;
     }
     if (action.type === 'removeLabel' && action.labelId) {
       if (card.labels.some((label) => label.id === action.labelId)) return true;
+      continue;
+    }
+    if (action.type === 'addMember' && action.memberId) {
+      if (!(card.idMembers ?? []).includes(action.memberId)) return true;
+      continue;
+    }
+    if (action.type === 'removeMember' && action.memberId) {
+      if ((card.idMembers ?? []).includes(action.memberId)) return true;
       continue;
     }
     if (action.type === 'setStartDate') {
@@ -793,7 +1487,6 @@ export function ruleWouldChange(rule: Rule, card: RuleCardState, now = new Date(
       continue;
     }
     if (action.type === 'addComment') {
-      // Comentários são cumulativos: sempre há o que registrar.
       return true;
     }
     if (action.type === 'setDescription') {
@@ -811,7 +1504,9 @@ export function ruleWouldChange(rule: Rule, card: RuleCardState, now = new Date(
       continue;
     }
     if (action.type === 'applyChecklist') {
-      // A execução ignora modelos já aplicados (mesmo nome de checklist).
+      return true;
+    }
+    if (action.type === 'createFollowUpCard') {
       return true;
     }
     if (action.type === 'markComplete') {
@@ -822,12 +1517,111 @@ export function ruleWouldChange(rule: Rule, card: RuleCardState, now = new Date(
       if (card.dueComplete) return true;
       continue;
     }
+    if (action.type === 'archiveCard') {
+      if (!card.closed) return true;
+      continue;
+    }
+    if (action.type === 'stopChain') {
+      return true;
+    }
     if (action.type === 'moveToTop' || action.type === 'moveToBottom') {
-      // A posição não vem no cartão; mover sempre conta como ação.
       return true;
     }
   }
   return false;
+}
+
+export interface RuleDescribeContext {
+  now?: Date;
+  listNames?: Record<string, string>;
+  boardNames?: Record<string, string>;
+  labelNames?: Record<string, string>;
+  memberNames?: Record<string, string>;
+}
+
+/** Descreve em pt-BR as alterações concretas que uma regra aplicaria em um cartão. */
+export function describeRuleActionsForCard(
+  rule: Rule,
+  card: RuleCardState,
+  context: RuleDescribeContext = {},
+): string[] {
+  const now = context.now ?? new Date();
+  const changes: string[] = [];
+  for (const action of rule.actions) {
+    if (action.type === 'moveToList' && action.listId && card.idList !== action.listId) {
+      const list = context.listNames?.[action.listId] ?? 'outra lista';
+      changes.push(`Mover para "${list}"`);
+    } else if (
+      action.type === 'moveToBoard' &&
+      action.targetBoardId &&
+      action.targetListId &&
+      (card.idBoard !== action.targetBoardId || card.idList !== action.targetListId)
+    ) {
+      const board = context.boardNames?.[action.targetBoardId] ?? 'outro quadro';
+      const list = context.listNames?.[action.targetListId] ?? 'lista';
+      changes.push(`Mover para "${board}" » "${list}"`);
+    } else if (action.type === 'moveToTop') {
+      changes.push('Mover para o topo');
+    } else if (action.type === 'moveToBottom') {
+      changes.push('Mover para o fim');
+    } else if (action.type === 'addLabel' && action.labelId && !card.labels.some((l) => l.id === action.labelId)) {
+      const name = action.labelName || context.labelNames?.[action.labelId] || 'etiqueta';
+      changes.push(`Adicionar etiqueta "${name}"`);
+    } else if (action.type === 'removeLabel' && action.labelId && card.labels.some((l) => l.id === action.labelId)) {
+      const name = action.labelName || context.labelNames?.[action.labelId] || 'etiqueta';
+      changes.push(`Remover etiqueta "${name}"`);
+    } else if (action.type === 'addMember' && action.memberId && !(card.idMembers ?? []).includes(action.memberId)) {
+      const name = action.memberName || context.memberNames?.[action.memberId] || 'membro';
+      changes.push(`Adicionar responsável "${name}"`);
+    } else if (action.type === 'removeMember' && action.memberId && (card.idMembers ?? []).includes(action.memberId)) {
+      const name = action.memberName || context.memberNames?.[action.memberId] || 'membro';
+      changes.push(`Remover responsável "${name}"`);
+    } else if (action.type === 'setStartDate' && !dateTargetMatches(card.start, action, now)) {
+      changes.push(
+        `Definir início (${ruleDateLabel(action.days ?? 0, {
+          businessDays: action.businessDays,
+          time: action.time,
+        })})`,
+      );
+    } else if (action.type === 'setDueDate' && !dateTargetMatches(card.due, action, now)) {
+      changes.push(
+        `Definir término (${ruleDateLabel(action.days ?? 0, {
+          businessDays: action.businessDays,
+          time: action.time,
+        })})`,
+      );
+    } else if (action.type === 'clearDates' && (card.start || card.due)) {
+      changes.push('Limpar início e término');
+    } else if (action.type === 'addComment' && action.text?.trim()) {
+      changes.push('Adicionar comentário');
+    } else if (action.type === 'setDescription' && action.text?.trim()) {
+      const next = applyRuleText(card.description ?? '', action.text, action.mode, 'description');
+      if (next !== (card.description ?? '')) {
+        changes.push(action.mode === 'replace' ? 'Substituir descrição' : 'Alterar descrição');
+      }
+    } else if (action.type === 'setCardName' && action.text?.trim()) {
+      const next = applyRuleText(card.name ?? '', action.text, action.mode, 'name');
+      if (next !== (card.name ?? '')) {
+        changes.push(action.mode === 'replace' ? 'Substituir nome' : 'Alterar nome');
+      }
+    } else if (action.type === 'applyChecklist') {
+      changes.push(`Aplicar checklist "${action.templateName || 'modelo'}"`);
+    } else if (action.type === 'createFollowUpCard') {
+      const list = action.targetListId ? (context.listNames?.[action.targetListId] ?? 'lista') : 'lista';
+      changes.push(
+        `${action.cloneCard ? 'Clonar cartão' : 'Criar acompanhamento'} em "${list}"`,
+      );
+    } else if (action.type === 'markComplete' && !card.dueComplete) {
+      changes.push('Marcar como concluído');
+    } else if (action.type === 'reopenCard' && card.dueComplete) {
+      changes.push('Reabrir cartão');
+    } else if (action.type === 'archiveCard' && !card.closed) {
+      changes.push('Arquivar cartão');
+    } else if (action.type === 'stopChain') {
+      changes.push('Encerrar cadeia de regras');
+    }
+  }
+  return changes;
 }
 
 /**
@@ -837,34 +1631,55 @@ export function ruleWouldChange(rule: Rule, card: RuleCardState, now = new Date(
  */
 export function ruleAppliesNow(
   rule: Rule,
-  card: {
-    idBoard: string;
-    idList: string;
-    due?: string | null;
-    dueComplete: boolean;
-    links: string[];
-    labels?: Array<{ id: string }>;
-  },
-  options: { seiUnread?: boolean } = {},
+  card: EvaluatableRuleCard & { dueComplete: boolean },
+  options: RuleEvalContext = {},
 ): boolean {
   if (rule.requiresSeiLink !== false && card.links.length === 0) return false;
   if (!rule.boardId || card.idBoard !== rule.boardId) return false;
   if (ruleIssue(rule)) return false;
-  if (!ruleLabelMatches(rule, card)) return false;
-  if (!ruleDueMatches(rule, card)) return false;
+  if (!evaluateRuleConditions(rule, card, options).passed) return false;
 
+  const now = options.now ?? new Date();
   switch (rule.trigger.type) {
     case 'created':
       return false;
     case 'completed':
-      return card.dueComplete && (!rule.trigger.listId || card.idList === rule.trigger.listId);
+      return card.dueComplete && matchesListFilter(rule, card.idList);
+    case 'reopened':
+      return !card.dueComplete && matchesListFilter(rule, card.idList);
     case 'enterList':
-      return card.idList === rule.trigger.listId;
+      return matchesListFilter(rule, card.idList);
     case 'enterAnyList':
-      return !rule.trigger.listId || card.idList === rule.trigger.listId;
+      return matchesListFilter(rule, card.idList);
     case 'seiUpdated':
-      if (!options.seiUnread) return false;
-      return rule.trigger.listId ? card.idList === rule.trigger.listId : true;
+      return Boolean(options.seiUnread) && matchesListFilter(rule, card.idList);
+    case 'labelAdded':
+      return (
+        matchesListFilter(rule, card.idList) &&
+        (rule.trigger.triggerLabelId
+          ? (card.labels ?? []).some((label) => label.id === rule.trigger.triggerLabelId)
+          : (card.labels ?? []).length > 0)
+      );
+    case 'labelRemoved':
+      return (
+        matchesListFilter(rule, card.idList) &&
+        (rule.trigger.triggerLabelId
+          ? !(card.labels ?? []).some((label) => label.id === rule.trigger.triggerLabelId)
+          : true)
+      );
+    case 'checklistCompleted':
+      return (
+        matchesListFilter(rule, card.idList) &&
+        (card.checklistItems ?? 0) > 0 &&
+        (card.checklistChecked ?? 0) >= (card.checklistItems ?? 0)
+      );
+    case 'dueSoon':
+      return (
+        matchesListFilter(rule, card.idList) &&
+        isDueSoon(card, rule.trigger.dueWithinDays ?? DEFAULT_DUE_SOON_DAYS, now)
+      );
+    case 'overdue':
+      return matchesListFilter(rule, card.idList) && isOverdue(card, now);
     default:
       return false;
   }

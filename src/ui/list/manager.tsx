@@ -2,7 +2,7 @@ import type { Root } from 'react-dom/client';
 import { browser } from 'wxt/browser';
 import type { SeiProcessRow } from '../../core/domain/types';
 import { normalizeProcessNumber } from '../../core/domain/process';
-import { findCommandBar, findProcessRows, findProcessTable, parseTooltip } from '../../core/sei/rows';
+import { findCommandBar, findProcessRows, findProcessTable, parseRowMetadata, parseTooltip } from '../../core/sei/rows';
 import { getSettings, watchSettings } from '../../core/storage/settings';
 import { watchSyncChanges } from '../../core/storage/sync-tick';
 import { callRpc } from '../../core/messaging/client';
@@ -73,6 +73,7 @@ function collectRows(): SeiProcessRow[] {
       normalizeProcessNumber(anchor.textContent) ?? normalizeProcessNumber(row.textContent);
     if (!processNumber) continue;
     const tooltip = parseTooltip(anchor.getAttribute('onmouseover') ?? row.getAttribute('onmouseover'));
+    const metadata = parseRowMetadata(row, anchor);
     let origin = '';
     try {
       const url = new URL(anchor.href);
@@ -89,6 +90,8 @@ function collectRows(): SeiProcessRow[] {
       url: anchor.href,
       origin,
       highlight: isHighlighted(row, anchor),
+      assignee: metadata.assignee || undefined,
+      markers: metadata.markers.length > 0 ? metadata.markers : undefined,
     });
   }
   return result;
@@ -766,13 +769,15 @@ export class ListManager {
         url: info.url,
         origin: info.origin,
         unread: info.highlight,
+        assignee: info.assignee,
+        markers: info.markers,
       }));
     if (records.length === 0) return;
 
     const signature = records
       .map(
         (record) =>
-          `${record.number}|${record.specification}|${record.processType}|${record.url}|${record.unread ? 1 : 0}`,
+          `${record.number}|${record.specification}|${record.processType}|${record.url}|${record.unread ? 1 : 0}|${record.assignee ?? ''}|${(record.markers ?? []).join(',')}`,
       )
       .join('\n');
     if (signature === this.catalogSignature || signature === this.catalogPendingSignature) return;

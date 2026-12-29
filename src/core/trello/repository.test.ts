@@ -39,6 +39,13 @@ vi.mock('../storage/rule-runs', () => ({
   pushRuleRun: async (run: Record<string, unknown>) => {
     runState.runs.unshift(run);
   },
+  dropRuleRun: async (runId?: string) => {
+    if (runId) {
+      runState.runs = runState.runs.filter((run) => run.id !== runId);
+    } else {
+      runState.runs.shift();
+    }
+  },
   dropLastRuleRun: async () => {
     runState.runs.shift();
   },
@@ -46,6 +53,24 @@ vi.mock('../storage/rule-runs', () => ({
     runState.runs = [];
   },
 }));
+
+const firedState = vi.hoisted(() => ({ keys: new Set<string>() }));
+
+vi.mock('../storage/rule-idempotency', async () => {
+  const actual = await vi.importActual<typeof import('../storage/rule-idempotency')>(
+    '../storage/rule-idempotency',
+  );
+  return {
+    ...actual,
+    getFiredRuleKeys: async () => new Set(firedState.keys),
+    markRulesFired: async (keys: string[]) => {
+      for (const key of keys) firedState.keys.add(key);
+    },
+    clearRuleIdempotency: async () => {
+      firedState.keys.clear();
+    },
+  };
+});
 
 const statsState = vi.hoisted(() => ({
   stats: {} as Record<string, { applied: number; lastAt: number; lastSource: 'auto' | 'manual' }>,
@@ -69,7 +94,17 @@ vi.mock('../storage/rule-stats', () => ({
 }));
 
 const catalogState = vi.hoisted(() => ({
-  catalog: {} as Record<string, { unread: boolean }>,
+  catalog: {} as Record<
+    string,
+    {
+      unread: boolean;
+      unreadSince?: number;
+      processType?: string;
+      specification?: string;
+      markers?: string[];
+      assignee?: string;
+    }
+  >,
 }));
 
 vi.mock('../storage/processes', () => ({
@@ -101,6 +136,9 @@ interface SnapshotCard {
   description: string;
   due: string | null;
   labels: Array<{ id: string }>;
+  idMembers?: string[];
+  checklistItems?: number;
+  checklistChecked?: number;
 }
 
 function snapshotEntry(card: SnapshotCard) {
@@ -112,6 +150,9 @@ function snapshotEntry(card: SnapshotCard) {
     description: card.description,
     due: card.due,
     labelIds: card.labels.map((label) => label.id).sort(),
+    idMembers: [...(card.idMembers ?? [])].sort(),
+    ...(card.checklistItems !== undefined ? { checklistItems: card.checklistItems } : {}),
+    ...(card.checklistChecked !== undefined ? { checklistChecked: card.checklistChecked } : {}),
   };
 }
 
@@ -190,6 +231,7 @@ beforeEach(() => {
   mocks.rules = [];
   syncState.snapshot = {};
   runState.runs = [];
+  firedState.keys.clear();
   statsState.stats = {};
   catalogState.catalog = {};
   logState.entries = [];
@@ -1920,5 +1962,461 @@ describe('normalização de cartão', () => {
   it('usa zero quando não há badges', () => {
     const card = toCard({ id: 'card-2', name: 'Cartão', desc: '' });
     expect(card.attachmentCount).toBe(0);
+  });
+});
+
+describe('automações v2 no repositório', () => {
+  it('evita disparar seiUpdated duas vezes para o mesmo ciclo e dispara em nova novidade', async () => {
+    mocks.settings = { ...mocks.settings, defaultBoardId: 'board-1' };
+    mocks.rules = [
+      {
+        id: 'rule-sei-idem',
+        name: 'Comentar novidade SEI',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'seiUpdated' },
+        actions: [{ type: 'addComment', text: 'Atualizado: {tipo} - {atribuido}' }],
+      },
+    ];
+    catalogState.catalog = {
+      [PROCESS]: {
+        unread: true,
+        unreadSince: 1000,
+        processType: 'Licitação',
+        assignee: 'ana.souza',
+      },
+    };
+
+    const client = fakeClient();
+    const card = rawCard({ id: 'card-1', desc: `SEI ${PROCESS}` });
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/search') return { cards: [card] };
+      if (path === '/boards/board-1/cards') return [card];
+      if (path.startsWith('/boards/')) return [];
+      return card;
+    });
+    vi.mocked(client.post).mockResolvedValue({ id: 'act-1' });
+
+    const repo = repository(client);
+    const first = await repo.applySeiUpdateRules([PROCESS]);
+    expect(first.applied).toBe(1);
+    expect(client.post).toHaveBeenCalledTimes(1);
+    expect(client.post).toHaveBeenCalledWith('/cards/card-1/actions/comments', {
+      text: 'Atualizado: Licitação - ana.souza',
+    });
+
+    // Mesmo unreadSince: idempotência bloqueia novo disparo
+    const second = await repo.applySeiUpdateRules([PROCESS]);
+    expect(second.applied).toBe(0);
+    expect(client.post).toHaveBeenCalledTimes(1);
+
+    // Nova novidade (novo unreadSince): dispara novamente
+    catalogState.catalog[PROCESS]!.unreadSince = 2000;
+    const third = await repo.applySeiUpdateRules([PROCESS]);
+    expect(third.applied).toBe(1);
+    expect(client.post).toHaveBeenCalledTimes(2);
+  });
+
+  it('applyScheduledDueRules não faz HTTP sem regras ativas e aplica dueSoon/overdue com idempotência', async () => {
+    const client = fakeClient();
+    const repo = repository(client);
+    expect(await repo.applyScheduledDueRules()).toEqual({ applied: 0 });
+    expect(client.get).not.toHaveBeenCalled();
+
+    const now = new Date(2026, 0, 10, 12, 0, 0);
+    const soonDue = new Date(2026, 0, 11, 12, 0, 0).toISOString();
+    const overdueDue = new Date(2026, 0, 8, 12, 0, 0).toISOString();
+    mocks.rules = [
+      {
+        id: 'rule-soon',
+        name: 'Vence logo',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'dueSoon', dueWithinDays: 2 },
+        actions: [{ type: 'addLabel', labelId: 'lbl-soon' }],
+      },
+      {
+        id: 'rule-over',
+        name: 'Atrasado',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'overdue' },
+        actions: [{ type: 'addLabel', labelId: 'lbl-over' }],
+      },
+    ];
+
+    const soonCard = rawCard({ id: 'card-soon', desc: `SEI ${PROCESS}`, due: soonDue });
+    const overCard = rawCard({ id: 'card-over', desc: `SEI ${OTHER}`, due: overdueDue });
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/boards/board-1/cards') return [soonCard, overCard];
+      if (path === '/boards/board-1/lists') return [{ id: 'list-1', name: 'Lista' }];
+      if (path === '/boards/board-1/labels') return [];
+      if (path === '/cards/card-soon') {
+        return { ...soonCard, labels: [{ id: 'lbl-soon', name: 'Logo', color: 'yellow' }] };
+      }
+      if (path === '/cards/card-over') {
+        return { ...overCard, labels: [{ id: 'lbl-over', name: 'Atraso', color: 'red' }] };
+      }
+      return soonCard;
+    });
+    vi.mocked(client.post).mockResolvedValue({});
+
+    const run1 = await repo.applyScheduledDueRules(now);
+    expect(run1.applied).toBe(2);
+    expect(client.post).toHaveBeenCalledWith('/cards/card-soon/idLabels', { value: 'lbl-soon' });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-over/idLabels', { value: 'lbl-over' });
+
+    // Reexecução no mesmo ciclo não repete chamadas
+    const run2 = await repo.applyScheduledDueRules(now);
+    expect(run2.applied).toBe(0);
+    expect(client.post).toHaveBeenCalledTimes(2);
+  });
+
+  it('detecta reopened, labelAdded, labelRemoved e checklistCompleted na reconciliação externa e registra execução automática', async () => {
+    mocks.rules = [
+      {
+        id: 'r-reopen',
+        name: 'Ao reabrir',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'reopened' },
+        actions: [{ type: 'addComment', text: 'Reaberto' }],
+      },
+      {
+        id: 'r-ladd',
+        name: 'Ao adicionar etiqueta',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'labelAdded', triggerLabelId: 'lbl-a' },
+        actions: [{ type: 'addComment', text: 'Etiqueta adicionada' }],
+      },
+      {
+        id: 'r-lrem',
+        name: 'Ao remover etiqueta',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'labelRemoved', triggerLabelId: 'lbl-b' },
+        actions: [{ type: 'addComment', text: 'Etiqueta removida' }],
+      },
+      {
+        id: 'r-chk',
+        name: 'Checklist concluída',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'checklistCompleted' },
+        actions: [{ type: 'addComment', text: 'Checklist pronta' }],
+      },
+    ];
+
+    storeSnapshot([
+      {
+        id: 'card-1',
+        idBoard: 'board-1',
+        idList: 'list-1',
+        dueComplete: true,
+        name: 'Cartão',
+        description: `SEI ${PROCESS}`,
+        due: null,
+        labels: [{ id: 'lbl-b' }],
+        checklistItems: 2,
+        checklistChecked: 1,
+      },
+    ]);
+
+    const updated = rawCard({
+      id: 'card-1',
+      desc: `SEI ${PROCESS}`,
+      dueComplete: false,
+      labels: [{ id: 'lbl-a', name: 'A', color: 'green' }],
+      badges: { checkItems: 2, checkItemsChecked: 2 },
+    });
+
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/boards/board-1/cards') return [updated];
+      if (path === '/boards/board-1/lists') return [{ id: 'list-1', name: 'Lista' }];
+      if (path === '/boards/board-1/labels') return [];
+      return updated;
+    });
+    let seq = 0;
+    vi.mocked(client.post).mockImplementation(async () => ({ id: `comment-${++seq}` }));
+    vi.mocked(client.delete).mockResolvedValue({});
+
+    const repo = repository(client);
+    await repo.getBoardCards('board-1', true, true, true);
+
+    expect(client.post).toHaveBeenCalledWith('/cards/card-1/actions/comments', { text: 'Reaberto' });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-1/actions/comments', {
+      text: 'Etiqueta adicionada',
+    });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-1/actions/comments', {
+      text: 'Etiqueta removida',
+    });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-1/actions/comments', {
+      text: 'Checklist pronta',
+    });
+    expect(runState.runs).toHaveLength(1);
+    expect(runState.runs[0]?.source).toBe('auto');
+
+    // Desfaz execução automática removendo os 4 comentários
+    const undone = await repo.undoRuleRun(runState.runs[0]?.id as string);
+    expect(undone.reverted).toBe(4);
+    expect(client.delete).toHaveBeenCalledTimes(4);
+    expect(runState.runs).toHaveLength(0);
+  });
+
+  it('executa e desfaz moveToBoard, addMember/removeMember, createFollowUpCard (novo e clone) e archiveCard', async () => {
+    mocks.rules = [
+      {
+        id: 'r-combo',
+        name: 'Fluxo completo',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'completed' },
+        actions: [
+          { type: 'moveToBoard', targetBoardId: 'board-2', targetListId: 'list-2' },
+          { type: 'addMember', memberId: 'm-add', memberName: 'Ana' },
+          { type: 'removeMember', memberId: 'm-rem', memberName: 'Bob' },
+          {
+            type: 'createFollowUpCard',
+            targetListId: 'list-2',
+            text: 'Follow-up {titulo}',
+            keepSeiLinks: true,
+          },
+          {
+            type: 'createFollowUpCard',
+            targetListId: 'list-2',
+            text: 'Clone {titulo}',
+            cloneCard: true,
+            keepSeiLinks: false,
+          },
+        ],
+      },
+    ];
+
+    const baseCard = rawCard({
+      id: 'card-1',
+      name: 'Processo Alpha',
+      desc: `Detalhes\n\nSEI ${PROCESS}`,
+      dueComplete: true,
+      idMembers: ['m-rem'],
+    });
+    const movedCard = rawCard({
+      id: 'card-1',
+      name: 'Processo Alpha',
+      desc: `Detalhes\n\nSEI ${PROCESS}`,
+      idBoard: 'board-2',
+      idList: 'list-2',
+      dueComplete: true,
+      idMembers: ['m-add'],
+    });
+
+    let currentCard: TrelloCardApi = { ...baseCard, idMembers: [...(baseCard.idMembers ?? [])] };
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/boards/board-1/cards') return [baseCard];
+      if (path === '/boards/board-1/lists') return [{ id: 'list-1', name: 'Lista 1' }];
+      if (path === '/boards/board-1/labels') return [];
+      if (path === '/cards/card-1') return currentCard;
+      return currentCard;
+    });
+    vi.mocked(client.put).mockImplementation(async (path: string, body: unknown) => {
+      if (path === '/cards/card-1') {
+        const b = body as Record<string, unknown>;
+        if (b.idBoard === 'board-2') currentCard = { ...movedCard, idMembers: [...(currentCard.idMembers ?? [])] };
+        if (b.idBoard === 'board-1') {
+          currentCard = {
+            ...currentCard,
+            idBoard: 'board-1',
+            idList: (b.idList as string) ?? 'list-1',
+          };
+        }
+      }
+      return {};
+    });
+    vi.mocked(client.post).mockImplementation(async (path: string, body: unknown) => {
+      if (path === '/cards') {
+        const b = body as Record<string, unknown>;
+        return { id: b.idCardSource ? 'clone-1' : 'follow-1' };
+      }
+      if (path === '/cards/card-1/idMembers') {
+        const value = (body as { value: string }).value;
+        currentCard = {
+          ...currentCard,
+          idMembers: Array.from(new Set([...(currentCard.idMembers ?? []), value])),
+        };
+      }
+      return {};
+    });
+    vi.mocked(client.delete).mockImplementation(async (path: string) => {
+      if (path.startsWith('/cards/card-1/idMembers/')) {
+        const memberId = path.split('/').pop();
+        currentCard = {
+          ...currentCard,
+          idMembers: (currentCard.idMembers ?? []).filter((id) => id !== memberId),
+        };
+      }
+      return {};
+    });
+
+    const repo = repository(client);
+    const applied = await repo.applyRuleNow('r-combo');
+    expect(applied.applied).toBe(1);
+    expect(client.post).toHaveBeenCalledWith('/cards/card-1/idMembers', { value: 'm-add' });
+    expect(client.delete).toHaveBeenCalledWith('/cards/card-1/idMembers/m-rem');
+    expect(client.put).toHaveBeenCalledWith(
+      '/cards/card-1',
+      expect.objectContaining({ idBoard: 'board-2', idList: 'list-2' }),
+    );
+    expect(client.post).toHaveBeenCalledWith(
+      '/cards',
+      expect.objectContaining({ name: 'Follow-up Processo Alpha', idList: 'list-2' }),
+    );
+    expect(client.post).toHaveBeenCalledWith(
+      '/cards',
+      expect.objectContaining({ idCardSource: 'card-1', idList: 'list-2', keepFromSource: 'all' }),
+    );
+
+    // Desfaz tudo (inclusive moveToBoard, membros e arquivamento dos cartões criados)
+    const undone = await repo.undoRuleRun();
+    expect(undone.reverted).toBe(5);
+    expect(client.put).toHaveBeenCalledWith('/cards/card-1', {
+      idBoard: 'board-1',
+      idList: 'list-1',
+    });
+    expect(client.delete).toHaveBeenCalledWith('/cards/card-1/idMembers/m-add');
+    expect(client.post).toHaveBeenCalledWith('/cards/card-1/idMembers', { value: 'm-rem' });
+    expect(client.put).toHaveBeenCalledWith('/cards/follow-1', { closed: true });
+    expect(client.put).toHaveBeenCalledWith('/cards/clone-1', { closed: true });
+
+    // Teste específico de archiveCard + desfazer
+    mocks.rules = [
+      {
+        id: 'r-arch',
+        name: 'Arquivar concluído',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'completed' },
+        actions: [{ type: 'archiveCard' }],
+      },
+    ];
+    currentCard = baseCard;
+    vi.mocked(client.put).mockClear();
+    await repo.applyRuleNow('r-arch');
+    expect(client.put).toHaveBeenCalledWith('/cards/card-1', { closed: true });
+    const undoneArch = await repo.undoRuleRun();
+    expect(undoneArch.reverted).toBe(1);
+    expect(client.put).toHaveBeenCalledWith('/cards/card-1', { closed: false });
+  });
+
+  it('stopChain interrompe regras subsequentes na mesma cadeia', async () => {
+    mocks.rules = [
+      {
+        id: 'r-stop',
+        name: 'Primeira encerra',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'completed' },
+        actions: [{ type: 'addComment', text: 'Primeira' }, { type: 'stopChain' }],
+      },
+      {
+        id: 'r-next',
+        name: 'Segunda não deve rodar',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'completed' },
+        actions: [{ type: 'addComment', text: 'Segunda' }],
+      },
+    ];
+
+    const card = rawCard({ id: 'card-1', desc: `SEI ${PROCESS}`, dueComplete: false });
+    const done = rawCard({ id: 'card-1', desc: `SEI ${PROCESS}`, dueComplete: true });
+    const client = fakeClient();
+    let isDone = false;
+    vi.mocked(client.get).mockImplementation(async () => (isDone ? done : card));
+    vi.mocked(client.put).mockImplementation(async () => {
+      isDone = true;
+      return {};
+    });
+    vi.mocked(client.post).mockResolvedValue({ id: 'c1' });
+
+    const repo = repository(client);
+    await repo.updateCard('card-1', { dueComplete: true });
+
+    expect(client.post).toHaveBeenCalledTimes(1);
+    expect(client.post).toHaveBeenCalledWith('/cards/card-1/actions/comments', { text: 'Primeira' });
+  });
+
+  it('previewRuleNow retorna diff somente-leitura e testRuleOnCard explica cada condição', async () => {
+    const ruleDef = {
+      id: 'r-prev',
+      name: 'Mover urgentes',
+      enabled: true,
+      boardId: 'board-1',
+      requiresSeiLink: true,
+      trigger: {
+        type: 'enterList' as const,
+        listId: 'list-1',
+        labelIds: ['lbl-1'],
+      },
+      actions: [{ type: 'moveToList' as const, listId: 'list-2' }],
+    };
+    mocks.rules = [ruleDef];
+
+    const matchingCard = rawCard({
+      id: 'card-ok',
+      name: 'Urgente 1',
+      desc: `SEI ${PROCESS}`,
+      idList: 'list-1',
+      labels: [{ id: 'lbl-1', name: 'Urgente', color: 'red' }],
+    });
+    const skippedCard = rawCard({
+      id: 'card-no',
+      name: 'Normal',
+      desc: `SEI ${OTHER}`,
+      idList: 'list-1',
+      labels: [],
+    });
+
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro 1' }];
+      if (path === '/boards/board-1/cards') return [matchingCard, skippedCard];
+      if (path === '/boards/board-1/lists') {
+        return [
+          { id: 'list-1', name: 'Entrada' },
+          { id: 'list-2', name: 'Análise' },
+        ];
+      }
+      if (path === '/boards/board-1/labels') {
+        return [{ id: 'lbl-1', name: 'Urgente', color: 'red' }];
+      }
+      if (path === '/cards/card-ok') return matchingCard;
+      if (path === '/cards/card-no') return skippedCard;
+      return matchingCard;
+    });
+
+    const repo = repository(client);
+    const preview = await repo.previewRuleNow('r-prev');
+    expect(preview.applied).toBe(1);
+    expect(preview.total).toBe(2);
+    expect(preview.items).toEqual([
+      {
+        cardId: 'card-ok',
+        cardName: 'Urgente 1',
+        listName: 'Lista',
+        changes: ['Mover para "Análise"'],
+      },
+    ]);
+    expect(client.put).not.toHaveBeenCalled();
+
+    const testOk = await repo.testRuleOnCard(ruleDef, 'card-ok');
+    expect(testOk.matched).toBe(true);
+    expect(testOk.wouldChange).toBe(true);
+    expect(testOk.changes).toEqual(['Mover para "Análise"']);
+
+    const testNo = await repo.testRuleOnCard(ruleDef, 'card-no');
+    expect(testNo.matched).toBe(false);
+    expect(testNo.reasons.some((reason) => reason.id === 'labelIds' && !reason.passed)).toBe(true);
   });
 });

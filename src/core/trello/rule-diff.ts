@@ -3,6 +3,7 @@ import type {
   RuleRunComplete,
   RuleRunDate,
   RuleRunLabel,
+  RuleRunMember,
   RuleRunMove,
   RuleRunText,
 } from '../domain/rules';
@@ -14,6 +15,7 @@ export interface RuleRunDiffCollectors {
   completes: RuleRunComplete[];
   descriptions: RuleRunText[];
   names: RuleRunText[];
+  members?: RuleRunMember[];
 }
 
 export function collectRuleRunDiff(
@@ -21,12 +23,14 @@ export function collectRuleRunDiff(
   after: TrelloCard,
   target: RuleRunDiffCollectors,
 ): void {
-  if (after.idList !== before.idList) {
+  if (after.idList !== before.idList || after.idBoard !== before.idBoard) {
     target.moves.push({
       cardId: after.id,
       cardName: before.name,
       fromListId: before.idList,
       toListId: after.idList,
+      fromBoardId: after.idBoard !== before.idBoard ? before.idBoard : undefined,
+      toBoardId: after.idBoard !== before.idBoard ? after.idBoard : undefined,
     });
   }
 
@@ -40,6 +44,21 @@ export function collectRuleRunDiff(
   for (const label of beforeLabels) {
     if (!afterLabels.has(label)) {
       target.labels.push({ cardId: after.id, cardName: before.name, labelId: label, added: false });
+    }
+  }
+
+  if (target.members) {
+    const beforeMembers = new Set(before.idMembers ?? []);
+    const afterMembers = new Set(after.idMembers ?? []);
+    for (const memberId of afterMembers) {
+      if (!beforeMembers.has(memberId)) {
+        target.members.push({ cardId: after.id, cardName: before.name, memberId, added: true });
+      }
+    }
+    for (const memberId of beforeMembers) {
+      if (!afterMembers.has(memberId)) {
+        target.members.push({ cardId: after.id, cardName: before.name, memberId, added: false });
+      }
     }
   }
 

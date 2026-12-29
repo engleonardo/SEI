@@ -22,6 +22,9 @@ export function toCard(
     idBoard: raw.idBoard ?? board?.id ?? '',
     idList: raw.idList ?? list?.id ?? '',
     idChecklists: Array.isArray(raw.idChecklists) ? raw.idChecklists : [],
+    idMembers: Array.isArray(raw.idMembers)
+      ? raw.idMembers.filter((id): id is string => typeof id === 'string' && Boolean(id))
+      : [],
     labels: Array.isArray(raw.labels)
       ? raw.labels
           .filter((label) => Boolean(label?.id))
@@ -41,6 +44,7 @@ export function toCard(
     attachmentCount: Number(raw.badges?.attachments ?? 0),
     commentCount: Number(raw.badges?.comments ?? 0),
     lastActivity: raw.dateLastActivity ?? null,
+    closed: raw.closed === true ? true : undefined,
   };
 }
 

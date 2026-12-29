@@ -15,6 +15,7 @@ const card: TrelloCard = {
   idBoard: 'board-1',
   idList: 'list-1',
   idChecklists: [],
+  idMembers: [],
   labels: [],
   board: { id: 'board-1', name: 'Quadro' },
   list: { id: 'list-1', name: 'Lista' },

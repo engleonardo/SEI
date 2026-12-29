@@ -11,6 +11,7 @@ import type {
   TrelloComment,
   TrelloLabel,
   TrelloList,
+  TrelloMember,
 } from '../domain/types';
 import type { LastActionTab } from '../storage/last-tab';
 import type { ProcessRecord } from '../storage/processes';
@@ -99,6 +100,7 @@ export interface RpcMap {
     result: TrelloCard;
   };
   'trello:board-labels': { payload: { boardId: string; fresh?: boolean }; result: TrelloLabel[] };
+  'trello:board-members': { payload: { boardId: string; fresh?: boolean }; result: TrelloMember[] };
   'trello:attachments': { payload: { cardId: string }; result: TrelloAttachment[] };
   'trello:add-attachment-url': {
     payload: { cardId: string; url: string; name?: string };
@@ -192,13 +194,32 @@ export interface RpcMap {
     payload: { ruleId: string; dryRun?: boolean };
     result: { applied: number; total: number; failed?: number };
   };
+  'rules:preview-apply': {
+    payload: { ruleId: string };
+    result: {
+      applied: number;
+      total: number;
+      items: Array<{ cardId: string; cardName: string; listName: string; changes: string[] }>;
+    };
+  };
+  'rules:test-card': {
+    payload: { rule: Rule; cardId: string };
+    result: {
+      matched: boolean;
+      wouldChange: boolean;
+      triggerMatches: boolean;
+      reasons: Array<{ id: string; label: string; passed: boolean; detail: string }>;
+      changes: string[];
+    };
+  };
+  'rules:runs': { payload: undefined; result: RuleRun[] };
   'rules:last-run': { payload: undefined; result: RuleRun | null };
   'rules:stats': { payload: undefined; result: RuleStats };
   'rules:clear-stats': { payload: undefined; result: RuleStats };
   'rules:log': { payload: undefined; result: RuleLogEntry[] };
   'rules:clear-log': { payload: undefined; result: RuleLogEntry[] };
   'rules:undo': {
-    payload: undefined;
+    payload: { runId?: string } | undefined;
     result: { reverted: number; total: number; cards: number };
   };
   'processes:list': { payload: undefined; result: ProcessRecord[] };

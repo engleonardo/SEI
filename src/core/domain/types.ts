@@ -60,6 +60,14 @@ export interface TrelloAttachment {
   isUpload?: boolean;
 }
 
+export interface TrelloMember {
+  id: string;
+  fullName: string;
+  username: string;
+  initials?: string;
+  avatarUrl?: string | null;
+}
+
 export interface TrelloCardApi {
   id: string;
   name: string;
@@ -71,6 +79,7 @@ export interface TrelloCardApi {
   idBoard?: string;
   idList?: string;
   idChecklists?: string[];
+  idMembers?: string[];
   labels?: TrelloLabel[];
   dateLastActivity?: string | null;
   board?: { id: string; name: string } | null;
@@ -97,6 +106,7 @@ export interface TrelloCard {
   idBoard: string;
   idList: string;
   idChecklists: string[];
+  idMembers: string[];
   labels: TrelloLabel[];
   board: TrelloBoard | null;
   list: TrelloList | null;
@@ -110,6 +120,7 @@ export interface TrelloCard {
   /** Quantidade de comentários informada pelos badges do Trello. */
   commentCount?: number;
   lastActivity: string | null;
+  closed?: boolean;
 }
 
 export interface CardPatch {
@@ -173,4 +184,6 @@ export interface SeiProcessRow {
   url: string;
   origin: string;
   highlight: boolean;
+  assignee?: string;
+  markers?: string[];
 }

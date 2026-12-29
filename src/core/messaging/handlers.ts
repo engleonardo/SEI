@@ -32,7 +32,8 @@ import {
 } from '../storage/processes';
 import { clearMirrors, getMirrorGroup } from '../storage/mirrors';
 import { clearRules, getRules, saveRules } from '../storage/rules';
-import { clearRuleRuns, getLastRuleRun } from '../storage/rule-runs';
+import { clearRuleRuns, getLastRuleRun, getRuleRuns } from '../storage/rule-runs';
+import { clearRuleIdempotency } from '../storage/rule-idempotency';
 import { clearRuleStats, getRuleStats } from '../storage/rule-stats';
 import { clearRuleLog, getRuleLog } from '../storage/rule-log';
 import { clearPins } from '../storage/pins';
@@ -66,6 +67,13 @@ const repository = new TrelloRepository(
   new TrelloClient(loadTrelloCredentials, { onUnauthorized: refreshTrelloCredentials }),
 );
 
+export async function runScheduledDueRules(): Promise<void> {
+  const settings = await getSettings();
+  if (settings.skipTrello || !(await hasTrelloCredentials())) return;
+  const result = await repository.applyScheduledDueRules();
+  if (result.applied > 0) await markSyncChanged();
+}
+
 /**
  * Fecha o login: recupera o backup local (se houver) e puxa a configuração
  * sincronizada do Trello. Roda no background, sem depender da tela de Opções.
@@ -78,6 +86,7 @@ async function clearDemoConfig(): Promise<void> {
   await clearRuleStats();
   await clearRuleLog();
   await clearRuleRuns();
+  await clearRuleIdempotency();
   await clearSyncSnapshot();
   await clearConfigSyncMeta();
   await saveSettings({
@@ -253,6 +262,7 @@ const handlers = {
         await clearRuleStats();
         await clearRuleLog();
         await clearRuleRuns();
+        await clearRuleIdempotency();
         await clearProcesses();
         await clearMirrors();
         await clearPins();
@@ -363,6 +373,7 @@ const handlers = {
       await clearRuleStats();
       await clearRuleLog();
       await clearRuleRuns();
+      await clearRuleIdempotency();
       await clearProcesses();
       await clearMirrors();
       await clearPins();
@@ -591,6 +602,7 @@ const handlers = {
     repository.linkCardsToProcesses(cardIds, processNumbers),
   'trello:unlink-card': ({ cardId, processNumber }) => repository.unlinkCard(cardId, processNumber),
   'trello:board-labels': ({ boardId, fresh }) => repository.getBoardLabels(boardId, fresh),
+  'trello:board-members': ({ boardId, fresh }) => repository.getBoardMembers(boardId, fresh),
   'trello:attachments': ({ cardId }) => repository.getAttachments(cardId),
   'trello:add-attachment-url': ({ cardId, url, name }) => repository.addAttachmentUrl(cardId, url, name),
   'trello:delete-attachment': async ({ cardId, attachmentId }) => {
@@ -719,6 +731,12 @@ const handlers = {
 
   'rules:apply-now': ({ ruleId, dryRun }) => repository.applyRuleNow(ruleId, dryRun),
 
+  'rules:preview-apply': ({ ruleId }) => repository.previewRuleNow(ruleId),
+
+  'rules:test-card': ({ rule, cardId }) => repository.testRuleOnCard(rule, cardId),
+
+  'rules:runs': () => getRuleRuns(),
+
   'rules:last-run': () => getLastRuleRun(),
 
   'rules:stats': () => getRuleStats(),
@@ -735,7 +753,7 @@ const handlers = {
     return [];
   },
 
-  'rules:undo': () => repository.undoLastRuleRun(),
+  'rules:undo': (payload) => repository.undoRuleRun(payload?.runId),
 
   'processes:list': () => listProcessRecords(),
 
@@ -781,6 +799,7 @@ const demoHandlers = {
   'trello:unlink-card': ({ cardId, processNumber }) =>
     demo.demoUnlinkCard(cardId, processNumber),
   'trello:board-labels': ({ boardId }) => demo.demoBoardLabels(boardId),
+  'trello:board-members': async () => [],
   'trello:create-board': ({ name }) => demo.demoCreateBoard(name),
   'trello:rename-board': ({ boardId, name }) => demo.demoRenameBoard(boardId, name),
   'trello:create-list': ({ boardId, name }) => demo.demoCreateList(boardId, name),
@@ -832,6 +851,17 @@ const demoHandlers = {
   }),
   'sync:config': async () => ({ pulled: false, pushed: false, skipped: true, updatedAt: 0 }),
   'rules:apply-now': async () => ({ applied: 0, total: 0, failed: 0 }),
+  'rules:preview-apply': async () => ({ applied: 0, total: 0, items: [] }),
+  'rules:test-card': async () => ({
+    matched: false,
+    wouldChange: false,
+    triggerMatches: false,
+    reasons: [
+      { id: 'demo', label: 'Modo sem Trello', passed: false, detail: 'Indisponível no modo sem Trello.' },
+    ],
+    changes: [],
+  }),
+  'rules:runs': async () => [],
   'rules:undo': async () => ({ reverted: 0, total: 0, cards: 0 }),
 } satisfies Partial<HandlerMap>;
 

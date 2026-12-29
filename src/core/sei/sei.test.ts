@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { detectPageKind, detectSeiVersion, looksLikeSeiUrl } from './detect';
 import { findProcessNumber, findProcessSpecification } from './process-number';
-import { findCommandBar, findProcessRows, parseTooltip } from './rows';
+import { findCommandBar, findProcessRows, parseRowMetadata, parseTooltip } from './rows';
 
 function fixture(name: string): Document {
   const path = join(process.cwd(), 'src', 'test', 'fixtures', name);
@@ -72,6 +72,27 @@ describe('SEI process list', () => {
       processType: 'Processo Administrativo',
     });
     expect(parseTooltip(null)).toEqual({ specification: '', processType: '' });
+  });
+
+  it('extrai atribuição e marcadores sem duplicatas da linha do SEI', () => {
+    const doc = new DOMParser().parseFromString(
+      `<table><tr>
+        <td><a class="processoVisualizado" href="controlador.php?acao=procedimento_trabalhar">11111.111111/2024-11</a></td>
+        <td>
+          <a href="controlador.php?acao=andamento_marcador_listar" onmouseover="infraTooltipMostrar('Detalhes','Prioritário')"></a>
+          <img src="marcador_vermelho.svg" title="Contrato" alt="Contrato" />
+          <img src="marcador_dup.svg" title="prioritário" />
+        </td>
+        <td><a href="controlador.php?acao=procedimento_atribuicao">(usuario.exemplo)</a></td>
+      </tr></table>`,
+      'text/html',
+    );
+    const row = doc.querySelector('tr') as HTMLTableRowElement;
+    const anchor = row.querySelector('a') as HTMLAnchorElement;
+    expect(parseRowMetadata(row, anchor)).toEqual({
+      assignee: 'usuario.exemplo',
+      markers: ['Prioritário', 'Contrato'],
+    });
   });
 });
 

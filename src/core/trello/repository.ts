@@ -11,6 +11,7 @@ import type {
   TrelloComment,
   TrelloLabel,
   TrelloList,
+  TrelloMember,
 } from '../domain/types';
 import { normalizeProcessNumber, sanitizeProcessForQuery } from '../domain/process';
 import { addLink, hasLink, parseLinks, removeLink, renderLinks, stripLinks } from '../link/marker';
@@ -25,6 +26,8 @@ import {
 } from '../storage/sync';
 import {
   applyRuleText,
+  describeRuleActionsForCard,
+  evaluateRuleConditions,
   renderRuleComment,
   ruleAppliesNow,
   ruleDate,
@@ -36,19 +39,24 @@ import {
   ruleRunChangeCount,
   ruleWouldChange,
   type Rule,
+  type RuleEvalContext,
   type RuleEvent,
+  type RuleRunArchive,
   type RuleRunComment,
   type RuleRunComplete,
+  type RuleRunCreatedCard,
   type RuleRunDate,
   type RuleRunLabel,
+  type RuleRunMember,
   type RuleRunMove,
   type RuleRunText,
 } from '../domain/rules';
-import { dropLastRuleRun, getLastRuleRun, pushRuleRun } from '../storage/rule-runs';
+import { dropRuleRun, getRuleRuns, pushRuleRun } from '../storage/rule-runs';
+import { dueRuleKey, getFiredRuleKeys, markRulesFired, seiRuleKey } from '../storage/rule-idempotency';
 import { recordRuleApplications } from '../storage/rule-stats';
 import { pushRuleLog, type RuleLogEntry } from '../storage/rule-log';
 import { getSettings } from '../storage/settings';
-import { getProcessCatalog } from '../storage/processes';
+import { getProcessCatalog, type ProcessCatalog } from '../storage/processes';
 import { listChecklistTemplates } from '../storage/checklist-templates';
 import {
   addMirror,
@@ -80,10 +88,11 @@ import { toCard, toCards } from './normalize';
 import { collectRuleRunDiff } from './rule-diff';
 
 const CARD_FIELDS =
-  'id,name,desc,shortUrl,start,due,dueComplete,idBoard,idList,idChecklists,labels,dateLastActivity,badges';
+  'id,name,desc,shortUrl,start,due,dueComplete,idBoard,idList,idChecklists,idMembers,labels,dateLastActivity,badges';
 const BOARD_FIELDS = 'id,name,dateLastActivity';
 const LIST_FIELDS = 'id,name,pos';
 const LABEL_FIELDS = 'id,name,color';
+const MEMBER_FIELDS = 'id,fullName,username,initials,avatarUrl';
 const ATTACHMENT_FIELDS = 'id,name,url,bytes,date,mimeType,isUpload';
 const MAX_CARDS = 1000;
 const FULL_SYNC_MAX_AGE_MS = 5 * 60_000;
@@ -773,6 +782,8 @@ export class TrelloRepository {
       event = { kind: 'moved', fromListId: current.idList, toListId: patch.idList };
     } else if (patch.dueComplete === true && !current.dueComplete) {
       event = { kind: 'completed' };
+    } else if (patch.dueComplete === false && current.dueComplete) {
+      event = { kind: 'reopened' };
     }
 
     if (event) updated = await this.runRules(updated, event);
@@ -833,10 +844,89 @@ export class TrelloRepository {
     }
     if (!previous.dueComplete && card.dueComplete) {
       events.push({ kind: 'completed' });
+    } else if (previous.dueComplete && !card.dueComplete) {
+      events.push({ kind: 'reopened' });
+    }
+
+    const previousLabels = new Set(previous.labelIds ?? []);
+    const currentLabels = new Set(card.labels.map((label) => label.id));
+    for (const labelId of currentLabels) {
+      if (!previousLabels.has(labelId)) {
+        events.push({ kind: 'labelAdded', labelId });
+      }
+    }
+    for (const labelId of previousLabels) {
+      if (!currentLabels.has(labelId)) {
+        events.push({ kind: 'labelRemoved', labelId });
+      }
+    }
+
+    const prevItems = previous.checklistItems ?? 0;
+    const prevChecked = previous.checklistChecked ?? 0;
+    const curItems = card.checklistItems ?? 0;
+    const curChecked = card.checklistChecked ?? 0;
+    const wasChecklistDone = prevItems > 0 && prevChecked >= prevItems;
+    const isChecklistDone = curItems > 0 && curChecked >= curItems;
+    if (previous.checklistItems !== undefined && !wasChecklistDone && isChecklistDone) {
+      events.push({ kind: 'checklistCompleted' });
     }
 
     if (events.length === 0) return card;
     return this.applyRuleEvents(card, events);
+  }
+
+  private createRunCollectors() {
+    return {
+      moves: [] as RuleRunMove[],
+      labels: [] as RuleRunLabel[],
+      members: [] as RuleRunMember[],
+      dates: [] as RuleRunDate[],
+      comments: [] as RuleRunComment[],
+      completes: [] as RuleRunComplete[],
+      descriptions: [] as RuleRunText[],
+      names: [] as RuleRunText[],
+      archived: [] as RuleRunArchive[],
+      createdCards: [] as RuleRunCreatedCard[],
+    };
+  }
+
+  private hasRunChanges(collectors: ReturnType<TrelloRepository['createRunCollectors']>): boolean {
+    return (
+      collectors.moves.length > 0 ||
+      collectors.labels.length > 0 ||
+      collectors.members.length > 0 ||
+      collectors.dates.length > 0 ||
+      collectors.comments.length > 0 ||
+      collectors.completes.length > 0 ||
+      collectors.descriptions.length > 0 ||
+      collectors.names.length > 0 ||
+      collectors.archived.length > 0 ||
+      collectors.createdCards.length > 0
+    );
+  }
+
+  private buildEvalContext(
+    card: TrelloCard,
+    catalog: ProcessCatalog,
+    extra: Partial<RuleEvalContext> = {},
+  ): RuleEvalContext {
+    const processRecords = card.links
+      .map((link) => catalog[link])
+      .filter((record): record is NonNullable<typeof record> => Boolean(record));
+    return {
+      now: extra.now ?? new Date(),
+      seiUnread:
+        extra.seiUnread ?? processRecords.some((record) => Boolean(record.unread)),
+      processRecords,
+    };
+  }
+
+  private async safeProcessCatalog(): Promise<ProcessCatalog> {
+    try {
+      return await getProcessCatalog();
+    } catch {
+      return {};
+    }
   }
 
   private async applyRuleEvents(card: TrelloCard, events: RuleEvent[]): Promise<TrelloCard> {
@@ -844,12 +934,39 @@ export class TrelloRepository {
     const applied = new Set<string>();
     const counts = new Map<string, number>();
     const log: RuleLogEntry[] = [];
+    const collectors = this.createRunCollectors();
+    const catalog = await this.safeProcessCatalog();
+    let lastRuleId = '';
+    let lastRuleName = '';
     for (const event of events) {
-      const state = await this.executeRules(current, event, applied, 0, false, undefined, counts, log);
+      const state = await this.executeRules(current, event, applied, 0, false, undefined, {
+        counts,
+        log,
+        collectors,
+        catalog,
+        onRuleApplied: (rule) => {
+          lastRuleId = rule.id;
+          lastRuleName = rule.name;
+        },
+      });
       current = state.card;
+      if (state.stopped) break;
     }
     await recordRuleApplications(counts, 'auto');
     await pushRuleLog(log);
+    if (this.hasRunChanges(collectors)) {
+      await pushRuleRun({
+        id: `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        at: Date.now(),
+        ruleId: counts.size === 1 ? lastRuleId : 'auto',
+        ruleName:
+          counts.size === 1
+            ? lastRuleName || 'Regra automática'
+            : `Regras automáticas (${counts.size})`,
+        source: 'auto',
+        ...collectors,
+      });
+    }
     return current;
   }
 
@@ -885,7 +1002,10 @@ export class TrelloRepository {
   private async runRules(card: TrelloCard, event: RuleEvent): Promise<TrelloCard> {
     const counts = new Map<string, number>();
     const log: RuleLogEntry[] = [];
-    const comments: RuleRunComment[] = [];
+    const collectors = this.createRunCollectors();
+    const catalog = await this.safeProcessCatalog();
+    let lastRuleId = '';
+    let lastRuleName = '';
     const { card: result } = await this.executeRules(
       card,
       event,
@@ -893,12 +1013,32 @@ export class TrelloRepository {
       0,
       false,
       undefined,
-      counts,
-      log,
-      comments,
+      {
+        counts,
+        log,
+        collectors,
+        catalog,
+        onRuleApplied: (rule) => {
+          lastRuleId = rule.id;
+          lastRuleName = rule.name;
+        },
+      },
     );
     await recordRuleApplications(counts, 'auto');
     await pushRuleLog(log);
+    if (this.hasRunChanges(collectors)) {
+      await pushRuleRun({
+        id: `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        at: Date.now(),
+        ruleId: counts.size === 1 ? lastRuleId : 'auto',
+        ruleName:
+          counts.size === 1
+            ? lastRuleName || 'Regra automática'
+            : `Regras automáticas (${counts.size})`,
+        source: 'auto',
+        ...collectors,
+      });
+    }
     return result;
   }
 
@@ -908,55 +1048,104 @@ export class TrelloRepository {
     applied: Set<string>,
     depth: number,
     force: boolean,
-    only?: string,
-    counts?: Map<string, number>,
-    log?: RuleLogEntry[],
-    comments?: RuleRunComment[],
-  ): Promise<{ card: TrelloCard; touched: boolean }> {
-    if (depth >= 5) return { card, touched: false };
+    only: string | undefined,
+    options: {
+      counts?: Map<string, number>;
+      log?: RuleLogEntry[];
+      collectors?: ReturnType<TrelloRepository['createRunCollectors']>;
+      catalog?: ProcessCatalog;
+      now?: Date;
+      firedKeys?: Set<string>;
+      newlyFiredKeys?: Set<string>;
+      idempotencyCheck?: (rule: Rule, card: TrelloCard) => string[] | null;
+      onRuleApplied?: (rule: Rule) => void;
+    } = {},
+  ): Promise<{ card: TrelloCard; touched: boolean; stopped: boolean }> {
+    if (depth >= 5) return { card, touched: false, stopped: false };
 
     const rules = await getRules();
+    const catalog = options.catalog ?? (await this.safeProcessCatalog());
     let current = card;
     let touched = false;
+    let stopped = false;
 
     for (const rule of rules) {
       if (applied.has(rule.id)) continue;
-      if (!rule.boardId || card.idBoard !== rule.boardId) continue;
-      if (rule.requiresSeiLink !== false && card.links.length === 0) continue;
+      if (!rule.boardId || current.idBoard !== rule.boardId) continue;
+      if (rule.requiresSeiLink !== false && current.links.length === 0) continue;
       if (only && rule.id !== only) continue;
-      if (!force && !ruleMatches(rule, event, current)) continue;
+      const evalContext = this.buildEvalContext(current, catalog, { now: options.now });
+      if (!force && !ruleMatches(rule, event, current, evalContext)) continue;
       if (force && rule.actions.length === 0) continue;
 
-      applied.add(rule.id);
-      const appliedRule = await this.executeRule(current, rule);
-      if (!appliedRule.touched) continue;
-
-      touched = true;
-      current = appliedRule.card;
-      if (counts) counts.set(rule.id, (counts.get(rule.id) ?? 0) + 1);
-      if (log) {
-        log.push({
-          at: Date.now(),
-          ruleId: rule.id,
-          ruleName: rule.name,
-          cardId: current.id,
-          cardName: current.name,
-          source: force ? 'manual' : 'auto',
-          actions: appliedRule.actions,
-        });
-      }
-      if (comments) {
-        for (const comment of appliedRule.comments) {
-          comments.push({
-            cardId: current.id,
-            cardName: current.name,
-            actionId: comment.actionId,
-            text: comment.text,
-          });
+      let ruleIdempotencyKeys: string[] | null = null;
+      if (!force && options.idempotencyCheck) {
+        ruleIdempotencyKeys = options.idempotencyCheck(rule, current);
+        if (
+          ruleIdempotencyKeys &&
+          ruleIdempotencyKeys.length > 0 &&
+          options.firedKeys &&
+          ruleIdempotencyKeys.every((key) => options.firedKeys!.has(key))
+        ) {
+          continue;
         }
       }
 
-      if (appliedRule.moved) {
+      applied.add(rule.id);
+      const before = current;
+      const appliedRule = await this.executeRule(current, rule, catalog);
+      if (!appliedRule.touched && !appliedRule.stopped && !appliedRule.archived) continue;
+
+      if (ruleIdempotencyKeys && options.newlyFiredKeys) {
+        for (const key of ruleIdempotencyKeys) {
+          options.newlyFiredKeys.add(key);
+          options.firedKeys?.add(key);
+        }
+      }
+
+      if (appliedRule.touched) {
+        touched = true;
+        current = appliedRule.card;
+        options.onRuleApplied?.(rule);
+        if (options.counts) options.counts.set(rule.id, (options.counts.get(rule.id) ?? 0) + 1);
+        if (options.log) {
+          options.log.push({
+            at: Date.now(),
+            ruleId: rule.id,
+            ruleName: rule.name,
+            cardId: current.id,
+            cardName: current.name,
+            source: force ? 'manual' : 'auto',
+            actions: appliedRule.actions,
+          });
+        }
+        if (options.collectors) {
+          if (!appliedRule.archived) {
+            collectRuleRunDiff(before, current, options.collectors);
+          }
+          for (const comment of appliedRule.comments) {
+            options.collectors.comments.push({
+              cardId: current.id,
+              cardName: before.name,
+              actionId: comment.actionId,
+              text: comment.text,
+            });
+          }
+          for (const archived of appliedRule.archivedItems) {
+            options.collectors.archived.push(archived);
+          }
+          for (const created of appliedRule.createdCards) {
+            options.collectors.createdCards.push(created);
+          }
+        }
+      }
+
+      if (appliedRule.stopped || appliedRule.archived) {
+        stopped = true;
+        break;
+      }
+
+      if (appliedRule.moved && !force) {
         const chained = await this.executeRules(
           current,
           { kind: 'moved', fromListId: appliedRule.fromListId, toListId: current.idList },
@@ -964,30 +1153,40 @@ export class TrelloRepository {
           depth + 1,
           false,
           undefined,
-          counts,
-          log,
-          comments,
+          options,
         );
         current = chained.card;
+        if (chained.stopped) {
+          stopped = true;
+          break;
+        }
       }
     }
 
-    return { card: current, touched };
+    return { card: current, touched, stopped };
   }
 
   private async executeRule(
     card: TrelloCard,
     rule: Rule,
+    catalog: ProcessCatalog = {},
   ): Promise<{
     card: TrelloCard;
     touched: boolean;
     moved: boolean;
+    stopped: boolean;
+    archived: boolean;
     fromListId: string;
     actions: string[];
     comments: Array<{ text: string; actionId?: string }>;
+    archivedItems: RuleRunArchive[];
+    createdCards: RuleRunCreatedCard[];
   }> {
     const fromListId = card.idList;
     const moveCandidate = rule.actions.find((action) => action.type === 'moveToList' && action.listId);
+    const boardMoveCandidate = rule.actions.find(
+      (action) => action.type === 'moveToBoard' && action.targetBoardId && action.targetListId,
+    );
     const targetListId = moveCandidate?.listId;
     let boardLists: Array<{ id: string; name: string }> | null = null;
     if (targetListId) {
@@ -1015,6 +1214,12 @@ export class TrelloRepository {
     const moveToBottom = rule.actions.some((action) => action.type === 'moveToBottom');
     const adds = rule.actions.filter((action) => action.type === 'addLabel' && Boolean(action.labelId));
     const removes = rule.actions.filter((action) => action.type === 'removeLabel' && Boolean(action.labelId));
+    const addMembers = rule.actions.filter(
+      (action) => action.type === 'addMember' && Boolean(action.memberId),
+    );
+    const removeMembers = rule.actions.filter(
+      (action) => action.type === 'removeMember' && Boolean(action.memberId),
+    );
     const startAction = rule.actions.find((action) => action.type === 'setStartDate');
     const dueAction = rule.actions.find((action) => action.type === 'setDueDate');
     const clearDates = rule.actions.some((action) => action.type === 'clearDates');
@@ -1026,8 +1231,13 @@ export class TrelloRepository {
     const checklistActions = rule.actions.filter(
       (action) => action.type === 'applyChecklist' && Boolean(action.templateId || action.templateName),
     );
+    const followUpActions = rule.actions.filter(
+      (action) => action.type === 'createFollowUpCard' && Boolean(action.targetListId),
+    );
     const markComplete = rule.actions.some((action) => action.type === 'markComplete');
     const reopen = rule.actions.some((action) => action.type === 'reopenCard');
+    const archive = rule.actions.some((action) => action.type === 'archiveCard');
+    const stopChain = rule.actions.some((action) => action.type === 'stopChain');
 
     let touched = false;
     const actions: string[] = [];
@@ -1046,24 +1256,61 @@ export class TrelloRepository {
       actions.push(`Remover etiqueta${action.labelName ? ` "${action.labelName}"` : ''}`);
     }
 
-    const shouldMoveList = Boolean(targetListId && targetListId !== card.idList);
-    const finalListId = shouldMoveList && targetListId ? targetListId : card.idList;
+    for (const action of addMembers) {
+      if ((card.idMembers ?? []).includes(action.memberId!)) continue;
+      await this.client.post(`/cards/${card.id}/idMembers`, { value: action.memberId });
+      touched = true;
+      actions.push(`Adicionar responsável${action.memberName ? ` "${action.memberName}"` : ''}`);
+    }
+
+    for (const action of removeMembers) {
+      if (!(card.idMembers ?? []).includes(action.memberId!)) continue;
+      await this.client.delete(`/cards/${card.id}/idMembers/${action.memberId}`);
+      touched = true;
+      actions.push(`Remover responsável${action.memberName ? ` "${action.memberName}"` : ''}`);
+    }
+
+    const shouldMoveBoard = Boolean(
+      boardMoveCandidate &&
+        (card.idBoard !== boardMoveCandidate.targetBoardId ||
+          card.idList !== boardMoveCandidate.targetListId),
+    );
+    const shouldMoveList = Boolean(!shouldMoveBoard && targetListId && targetListId !== card.idList);
+    const finalListId = shouldMoveBoard
+      ? boardMoveCandidate!.targetListId!
+      : shouldMoveList && targetListId
+        ? targetListId
+        : card.idList;
     const finalListName =
       boardLists?.find((list) => list.id === finalListId)?.name ?? card.list?.name ?? '';
 
     const body: Record<string, string | boolean> = {};
-    if (shouldMoveList || moveToTop || moveToBottom) {
+    if (shouldMoveBoard && boardMoveCandidate) {
+      body.idBoard = boardMoveCandidate.targetBoardId!;
+      body.idList = boardMoveCandidate.targetListId!;
+      body.pos = moveToTop ? 'top' : 'bottom';
+    } else if (shouldMoveList || moveToTop || moveToBottom) {
       body.pos = moveToTop ? 'top' : 'bottom';
       if (shouldMoveList && targetListId) body.idList = targetListId;
     }
 
     const now = new Date();
+    const linkedRecords = card.links
+      .map((link) => catalog[link])
+      .filter((record): record is NonNullable<typeof record> => Boolean(record));
+    const primaryRecord = linkedRecords[0];
     const textContext = {
       processNumber: card.links[0],
       cardName: card.name,
       boardName: card.board?.name ?? '',
       listName: finalListName,
       ruleName: rule.name,
+      processType: primaryRecord?.processType ?? '',
+      specification: primaryRecord?.specification ?? '',
+      markers: linkedRecords.flatMap((record) => record.markers ?? []),
+      assignee: primaryRecord?.assignee ?? '',
+      due: card.due,
+      labelNames: card.labels.map((label) => label.name || label.color || '').filter(Boolean),
       now,
     };
 
@@ -1098,8 +1345,9 @@ export class TrelloRepository {
       if (action.onlyIfEmpty && value) return null;
       const base = action.fromCurrent && value ? new Date(value) : now;
       const safeBase = Number.isNaN(base.getTime()) ? now : base;
-      if (ruleDateMatches(value, action.days, safeBase)) return null;
-      return ruleDate(action.days ?? 0, safeBase);
+      const opts = { businessDays: action.businessDays, time: action.time };
+      if (ruleDateMatches(value, action.days, safeBase, opts)) return null;
+      return ruleDate(action.days ?? 0, safeBase, opts);
     };
 
     if (clearDates) {
@@ -1116,18 +1364,20 @@ export class TrelloRepository {
         body.start = startTarget;
         touched = true;
         actions.push(
-          `Definir início (${ruleDateLabel(startAction?.days ?? 0)}${
-            startAction?.fromCurrent ? ', a partir da data atual' : ''
-          })`,
+          `Definir início (${ruleDateLabel(startAction?.days ?? 0, {
+            businessDays: startAction?.businessDays,
+            time: startAction?.time,
+          })}${startAction?.fromCurrent ? ', a partir da data atual' : ''})`,
         );
       }
       if (dueTarget) {
         body.due = dueTarget;
         touched = true;
         actions.push(
-          `Definir término (${ruleDateLabel(dueAction?.days ?? 0)}${
-            dueAction?.fromCurrent ? ', a partir da data atual' : ''
-          })`,
+          `Definir término (${ruleDateLabel(dueAction?.days ?? 0, {
+            businessDays: dueAction?.businessDays,
+            time: dueAction?.time,
+          })}${dueAction?.fromCurrent ? ', a partir da data atual' : ''})`,
         );
       }
     }
@@ -1145,7 +1395,9 @@ export class TrelloRepository {
     if (Object.keys(body).length > 0) {
       await this.client.put(`/cards/${card.id}`, body);
       touched = true;
-      if (shouldMoveList) {
+      if (shouldMoveBoard) {
+        actions.push('Mover para outro quadro');
+      } else if (shouldMoveList) {
         const listName = boardLists?.find((list) => list.id === targetListId)?.name ?? 'lista';
         actions.push(
           `Mover para a lista "${listName}"${moveToTop ? ' no topo' : moveToBottom ? ' no fim' : ''}`,
@@ -1221,14 +1473,92 @@ export class TrelloRepository {
       }
     }
 
+    const createdCards: RuleRunCreatedCard[] = [];
+    for (const action of followUpActions) {
+      const renderedTitle =
+        renderRuleComment(action.text?.trim() || 'Acompanhamento: {titulo}', textContext) ||
+        `Acompanhamento: ${card.name}`;
+      const due =
+        action.days !== undefined
+          ? ruleDate(action.days, now, { businessDays: action.businessDays, time: action.time })
+          : undefined;
+      if (action.cloneCard) {
+        const cloned = await this.client.post<TrelloCardApi>('/cards', {
+          idCardSource: card.id,
+          idList: action.targetListId,
+          keepFromSource: 'all',
+        });
+        if (cloned?.id) {
+          const patch: Record<string, string> = { name: renderedTitle };
+          if (due) patch.due = due;
+          if (action.keepSeiLinks === false) {
+            patch.desc = stripLinks(card.desc);
+          }
+          await this.client.put(`/cards/${cloned.id}`, patch);
+          createdCards.push({ cardId: cloned.id, cardName: renderedTitle });
+          touched = true;
+          actions.push(`Clonar cartão "${renderedTitle}"`);
+        }
+      } else {
+        const baseDesc = `Criado automaticamente pela regra "${rule.name}" a partir de "${card.name}".`;
+        const desc =
+          action.keepSeiLinks !== false && card.links.length > 0
+            ? renderLinks(baseDesc, card.links)
+            : baseDesc;
+        const postBody: Record<string, string> = {
+          name: renderedTitle,
+          desc,
+          idList: action.targetListId!,
+          pos: 'bottom',
+        };
+        if (due) postBody.due = due;
+        const created = await this.client.post<TrelloCardApi>('/cards', postBody);
+        if (created?.id) {
+          createdCards.push({ cardId: created.id, cardName: renderedTitle });
+          touched = true;
+          actions.push(`Criar acompanhamento "${renderedTitle}"`);
+        }
+      }
+    }
+
+    const archivedItems: RuleRunArchive[] = [];
+    if (archive && !card.closed) {
+      await this.client.put(`/cards/${card.id}`, { closed: true });
+      await removeCardFromCaches(card.id, card.idBoard);
+      await forgetCards([card.id]);
+      archivedItems.push({ cardId: card.id, cardName: card.name });
+      touched = true;
+      actions.push('Arquivar cartão');
+      return {
+        card: { ...card, closed: true },
+        touched: true,
+        moved: false,
+        stopped: true,
+        archived: true,
+        fromListId,
+        actions,
+        comments: createdComments,
+        archivedItems,
+        createdCards,
+      };
+    }
+
+    if (stopChain) {
+      actions.push('Encerrar cadeia de regras');
+    }
+
     if (!touched) {
       return {
         card,
         touched: false,
         moved: false,
+        stopped: stopChain,
+        archived: false,
         fromListId,
-        actions: [],
+        actions,
         comments: [],
+        archivedItems: [],
+        createdCards: [],
       };
     }
 
@@ -1236,11 +1566,151 @@ export class TrelloRepository {
     return {
       card: updated,
       touched: true,
-      moved: updated.idList !== fromListId,
+      moved: updated.idList !== fromListId || updated.idBoard !== card.idBoard,
+      stopped: stopChain,
+      archived: false,
       fromListId,
       actions,
       comments: createdComments,
+      archivedItems,
+      createdCards,
     };
+  }
+
+  private async loadRuleDescribeNames(rule: Rule): Promise<{
+    listNames: Record<string, string>;
+    boardNames: Record<string, string>;
+    labelNames: Record<string, string>;
+    memberNames: Record<string, string>;
+  }> {
+    const listNames: Record<string, string> = {};
+    const boardNames: Record<string, string> = {};
+    const labelNames: Record<string, string> = {};
+    const memberNames: Record<string, string> = {};
+
+    const boardIds = new Set<string>([rule.boardId]);
+    for (const action of rule.actions) {
+      if (action.targetBoardId) boardIds.add(action.targetBoardId);
+    }
+
+    const boards = await this.getBoards().catch(() => [] as TrelloBoard[]);
+    for (const board of boards) boardNames[board.id] = board.name;
+
+    await Promise.all(
+      Array.from(boardIds).map(async (boardId) => {
+        const lists = await this.getLists(boardId).catch(() => [] as TrelloList[]);
+        for (const list of lists) listNames[list.id] = list.name;
+      }),
+    );
+
+    const labels = await this.getBoardLabels(rule.boardId).catch(() => [] as TrelloLabel[]);
+    for (const label of labels) labelNames[label.id] = label.name || label.color || 'etiqueta';
+
+    const needsMembers = rule.actions.some(
+      (action) => action.type === 'addMember' || action.type === 'removeMember',
+    );
+    if (needsMembers) {
+      const members = await this.getBoardMembers(rule.boardId).catch(() => [] as TrelloMember[]);
+      for (const member of members) memberNames[member.id] = member.fullName || member.username;
+    }
+
+    return { listNames, boardNames, labelNames, memberNames };
+  }
+
+  async previewRuleNow(ruleId: string): Promise<{
+    applied: number;
+    total: number;
+    items: Array<{ cardId: string; cardName: string; listName: string; changes: string[] }>;
+  }> {
+    const rules = await getRules();
+    const rule = rules.find((item) => item.id === ruleId);
+    if (!rule) throw new TrelloError('validation', 'Regra não encontrada.');
+    if (ruleIssue(rule)) throw new TrelloError('validation', ruleIssue(rule) ?? 'Regra incompleta.');
+
+    const allowsUnlinked = rule.requiresSeiLink === false;
+    const cards = await this.getBoardCards(rule.boardId, true, true, false);
+    const catalog = await this.safeProcessCatalog();
+    const names = await this.loadRuleDescribeNames(rule);
+    const now = new Date();
+    const scoped = cards.filter(
+      (card) => card.idBoard === rule.boardId && (allowsUnlinked || card.links.length > 0),
+    );
+    const matching = scoped.filter((card) => {
+      const context = this.buildEvalContext(card, catalog, { now });
+      return ruleAppliesNow(rule, card, context) && ruleWouldChange(rule, card, now);
+    });
+    const items = matching.slice(0, 100).map((card) => ({
+      cardId: card.id,
+      cardName: card.name,
+      listName: card.list?.name ?? names.listNames[card.idList] ?? '',
+      changes: describeRuleActionsForCard(rule, card, { now, ...names }),
+    }));
+    return { applied: matching.length, total: scoped.length, items };
+  }
+
+  async testRuleOnCard(
+    rule: Rule,
+    cardId: string,
+  ): Promise<{
+    matched: boolean;
+    wouldChange: boolean;
+    triggerMatches: boolean;
+    reasons: Array<{ id: string; label: string; passed: boolean; detail: string }>;
+    changes: string[];
+  }> {
+    const issue = ruleIssue(rule);
+    if (issue) {
+      return {
+        matched: false,
+        wouldChange: false,
+        triggerMatches: false,
+        reasons: [{ id: 'ruleIssue', label: 'Validação da regra', passed: false, detail: issue }],
+        changes: [],
+      };
+    }
+    const card = await this.getCard(cardId, false).catch(() => this.getCard(cardId, true));
+    const catalog = await this.safeProcessCatalog();
+    const names = await this.loadRuleDescribeNames(rule);
+    const now = new Date();
+    const evalContext = this.buildEvalContext(card, catalog, { now });
+    const reasons: Array<{ id: string; label: string; passed: boolean; detail: string }> = [];
+
+    const boardOk = card.idBoard === rule.boardId;
+    reasons.push({
+      id: 'board',
+      label: 'Quadro',
+      passed: boardOk,
+      detail: boardOk ? 'Cartão está no quadro da regra' : 'Cartão está em outro quadro',
+    });
+
+    const seiOk = rule.requiresSeiLink === false || card.links.length > 0;
+    reasons.push({
+      id: 'seiLink',
+      label: 'Vínculo SEI',
+      passed: seiOk,
+      detail: seiOk ? 'Atende à exigência de vínculo SEI' : 'Cartão não possui vínculo SEI',
+    });
+
+    const condResult = evaluateRuleConditions(rule, card, evalContext);
+    reasons.push(...condResult.checks);
+
+    const triggerMatches = ruleAppliesNow({ ...rule, enabled: true }, card, evalContext);
+    reasons.push({
+      id: 'trigger',
+      label: 'Gatilho atual',
+      passed: triggerMatches,
+      detail:
+        rule.trigger.type === 'created'
+          ? 'Gatilhos de criação só disparam ao criar novos cartões'
+          : triggerMatches
+            ? 'Cartão atende à condição atual do gatilho'
+            : 'Cartão não está na condição atual do gatilho',
+    });
+
+    const wouldChange = ruleWouldChange(rule, card, now);
+    const changes = describeRuleActionsForCard(rule, card, { now, ...names });
+    const matched = boardOk && seiOk && condResult.passed && triggerMatches;
+    return { matched, wouldChange, triggerMatches, reasons, changes };
   }
 
   async applyRuleNow(
@@ -1260,31 +1730,23 @@ export class TrelloRepository {
     // Leitura fresca direto do quadro da regra, sem reconcile: o preview não
     // pode executar regras automáticas nem usar cache/busca antiga.
     const cards = await this.getBoardCards(rule.boardId, true, true, false);
-    const catalog = await getProcessCatalog();
+    const catalog = await this.safeProcessCatalog();
     // Só entram cartões do quadro da regra e que ainda mudariam algo.
     const scoped = cards.filter(
       (card) => card.idBoard === rule.boardId && (allowsUnlinked || card.links.length > 0),
     );
-    const matching = scoped.filter(
-      (card) =>
-        ruleAppliesNow(rule, card, {
-          seiUnread: card.links.some((link) => Boolean(catalog[link]?.unread)),
-        }) && ruleWouldChange(rule, card),
-    );
+    const matching = scoped.filter((card) => {
+      const context = this.buildEvalContext(card, catalog);
+      return ruleAppliesNow(rule, card, context) && ruleWouldChange(rule, card);
+    });
     if (dryRun) {
       return { applied: matching.length, total: scoped.length };
     }
 
     let applied = 0;
     let failed = 0;
-    const touched: TrelloCard[] = [];
-    const moves: RuleRunMove[] = [];
-    const labels: RuleRunLabel[] = [];
-    const dates: RuleRunDate[] = [];
-    const comments: RuleRunComment[] = [];
-    const completes: RuleRunComplete[] = [];
-    const descriptions: RuleRunText[] = [];
-    const names: RuleRunText[] = [];
+    const touched: Array<{ card: TrelloCard; previousBoardId: string }> = [];
+    const collectors = this.createRunCollectors();
     const counts = new Map<string, number>();
     const log: RuleLogEntry[] = [];
 
@@ -1297,60 +1759,45 @@ export class TrelloRepository {
           0,
           true,
           rule.id,
-          counts,
-          log,
-          comments,
+          {
+            counts,
+            log,
+            collectors,
+            catalog,
+          },
         );
         if (!result.touched) continue;
 
         applied += 1;
-        touched.push(result.card);
-        collectRuleRunDiff(card, result.card, {
-          moves,
-          labels,
-          dates,
-          completes,
-          descriptions,
-          names,
-        });
+        if (!result.card.closed) touched.push({ card: result.card, previousBoardId: card.idBoard });
       } catch {
-        // Uma falha isolada não interrompe a aplicação nas demais cartões.
+        // Uma falha isolada não interrompe a aplicação nos demais cartões.
         failed += 1;
       }
     }
 
     if (touched.length > 0) {
+      const touchedCards = touched.map((entry) => entry.card);
       await Promise.all(
-        touched.map((card) => patchCardInCaches(card, undefined, { invalidateSearch: false })),
+        touched.map((entry) =>
+          patchCardInCaches(entry.card, entry.previousBoardId, { invalidateSearch: false }),
+        ),
       );
-      await this.rememberProcessCards(touched);
+      await this.rememberProcessCards(touchedCards);
       await cacheDeleteByPrefix('search:');
-      await mergeSyncSnapshot(touched);
+      await mergeSyncSnapshot(touchedCards);
     }
     await recordRuleApplications(counts, 'manual');
     await pushRuleLog(log);
 
-    if (
-      moves.length > 0 ||
-      labels.length > 0 ||
-      dates.length > 0 ||
-      comments.length > 0 ||
-      completes.length > 0 ||
-      descriptions.length > 0 ||
-      names.length > 0
-    ) {
+    if (this.hasRunChanges(collectors)) {
       await pushRuleRun({
         id: `run_${Date.now().toString(36)}`,
         at: Date.now(),
         ruleId: rule.id,
         ruleName: rule.name,
-        moves,
-        labels,
-        dates,
-        comments,
-        completes,
-        descriptions,
-        names,
+        source: 'manual',
+        ...collectors,
       });
     }
 
@@ -1359,8 +1806,7 @@ export class TrelloRepository {
 
   /**
    * Dispara as regras de "processo SEI atualizado" quando a lista do SEI
-   * detecta novidade. Vale para todos os cartões vinculados ao processo,
-   * desde que estejam no quadro da regra.
+   * detecta novidade. Idempotente por `(processNumber, unreadSince, cardId, ruleId)`.
    */
   async applySeiUpdateRules(
     processNumbers: string[],
@@ -1375,8 +1821,6 @@ export class TrelloRepository {
     // `strict`: se a busca/consulta falhar, não usa cache velho. O processo
     // continua pendente e a regra é tentada de novo na próxima leitura.
     const allLinked = await this.getAllLinkedCards(true, true);
-    // A busca do Trello pode não indexar um cartão recém-atualizado. Lê também
-    // os quadros das regras de novidade para não perder a regra por isso.
     const rules = await getRules();
     const ruleBoardIds = Array.from(
       new Set(
@@ -1392,8 +1836,6 @@ export class TrelloRepository {
       try {
         return { cards: await this.getBoardCards(boardId, true, true), failed: false };
       } catch {
-        // Um quadro removido/indisponível não pode impedir as novidades dos
-        // demais. Ele fica marcado para não consumirmos processos sem prova.
         return { cards: [] as TrelloCard[], failed: true };
       }
     });
@@ -1410,11 +1852,18 @@ export class TrelloRepository {
       };
     }
 
+    const catalog = await this.safeProcessCatalog();
+    const firedKeys = await getFiredRuleKeys();
+    const newlyFiredKeys = new Set<string>();
+    const collectors = this.createRunCollectors();
+
     let applied = 0;
     const failed = new Set<string>();
-    const touched: TrelloCard[] = [];
+    const touched: Array<{ card: TrelloCard; previousBoardId: string }> = [];
     const counts = new Map<string, number>();
     const log: RuleLogEntry[] = [];
+    let lastRuleId = '';
+    let lastRuleName = '';
 
     for (const card of relevant) {
       try {
@@ -1425,15 +1874,36 @@ export class TrelloRepository {
           0,
           false,
           undefined,
-          counts,
-          log,
+          {
+            counts,
+            log,
+            collectors,
+            catalog,
+            firedKeys,
+            newlyFiredKeys,
+            idempotencyCheck: (rule, currentCard) => {
+              if (rule.trigger.type !== 'seiUpdated') return null;
+              const matchingLinks = currentCard.links.filter((link) => processes.has(link));
+              if (matchingLinks.length === 0) return null;
+              return matchingLinks.map((processNumber) => {
+                const record = catalog[processNumber];
+                const unreadSince = record?.unreadSince ?? record?.updatedAt ?? 0;
+                return seiRuleKey(processNumber, unreadSince, currentCard.id, rule.id);
+              });
+            },
+            onRuleApplied: (rule) => {
+              lastRuleId = rule.id;
+              lastRuleName = rule.name;
+            },
+          },
         );
         if (result.touched) {
           applied += 1;
-          touched.push(result.card);
+          if (!result.card.closed) {
+            touched.push({ card: result.card, previousBoardId: card.idBoard });
+          }
         }
       } catch {
-        // Mantém o processo pendente para a próxima leitura tentar de novo.
         for (const link of card.links) {
           if (processes.has(link)) failed.add(link);
         }
@@ -1441,34 +1911,169 @@ export class TrelloRepository {
     }
 
     if (boardsFailed) {
-      // Processos que não apareceram em nenhum cartão podem estar justamente
-      // no quadro que falhou: mantém pendentes em vez de consumir a novidade.
       const covered = new Set(relevant.flatMap((card) => card.links));
       for (const number of processes) {
         if (!covered.has(number)) failed.add(number);
       }
     }
 
+    if (newlyFiredKeys.size > 0) {
+      await markRulesFired(Array.from(newlyFiredKeys));
+    }
+
     if (touched.length > 0) {
+      const touchedCards = touched.map((entry) => entry.card);
       await Promise.all(
-        touched.map((card) => patchCardInCaches(card, undefined, { invalidateSearch: false })),
+        touched.map((entry) =>
+          patchCardInCaches(entry.card, entry.previousBoardId, { invalidateSearch: false }),
+        ),
       );
-      await this.rememberProcessCards(touched);
+      await this.rememberProcessCards(touchedCards);
       await cacheDeleteByPrefix('search:');
-      await mergeSyncSnapshot(touched);
+      await mergeSyncSnapshot(touchedCards);
     }
     await recordRuleApplications(counts, 'auto');
     await pushRuleLog(log);
+    if (this.hasRunChanges(collectors)) {
+      await pushRuleRun({
+        id: `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        at: Date.now(),
+        ruleId: counts.size === 1 ? lastRuleId : 'auto',
+        ruleName:
+          counts.size === 1
+            ? lastRuleName || 'Novidade do SEI'
+            : `Regras automáticas (${counts.size})`,
+        source: 'auto',
+        ...collectors,
+      });
+    }
     return { applied, failedProcesses: Array.from(failed) };
   }
 
   /**
-   * Desfaz a última aplicação manual ("Aplicar agora"): devolve cada cartão à
-   * lista de origem, reverte etiquetas, datas, conclusão e remove os
-   * comentários criados. Cartões alterados depois da aplicação são preservados.
+   * Avalia regras proativas de prazo (`dueSoon` e `overdue`), disparando uma
+   * única vez por `(gatilho, cartão, data de vencimento, regra)`.
+   * Retorna imediatamente com zero chamadas HTTP se não houver regras ativas.
    */
-  async undoLastRuleRun(): Promise<{ reverted: number; total: number; cards: number }> {
-    const run = await getLastRuleRun();
+  async applyScheduledDueRules(now = new Date()): Promise<{ applied: number }> {
+    const rules = await getRules();
+    const dueRules = rules.filter(
+      (rule) =>
+        rule.enabled &&
+        Boolean(rule.boardId) &&
+        (rule.trigger.type === 'dueSoon' || rule.trigger.type === 'overdue'),
+    );
+    if (dueRules.length === 0) return { applied: 0 };
+
+    const boardIds = Array.from(new Set(dueRules.map((rule) => rule.boardId)));
+    const boardResults = await mapLimit(boardIds, 2, async (boardId) => {
+      try {
+        return await this.getBoardCards(boardId, true, false, false);
+      } catch {
+        return [] as TrelloCard[];
+      }
+    });
+    const cards = mergeById(...boardResults);
+    if (cards.length === 0) return { applied: 0 };
+
+    const catalog = await this.safeProcessCatalog();
+    const firedKeys = await getFiredRuleKeys();
+    const newlyFiredKeys = new Set<string>();
+    const collectors = this.createRunCollectors();
+    const counts = new Map<string, number>();
+    const log: RuleLogEntry[] = [];
+    const touched: Array<{ card: TrelloCard; previousBoardId: string }> = [];
+    let applied = 0;
+    let lastRuleId = '';
+    let lastRuleName = '';
+
+    for (const card of cards) {
+      if (!card.due || card.dueComplete || card.closed) continue;
+      let current = card;
+      let cardTouched = false;
+      for (const kind of ['overdue', 'dueSoon'] as const) {
+        const result = await this.executeRules(
+          current,
+          { kind },
+          new Set<string>(),
+          0,
+          false,
+          undefined,
+          {
+            counts,
+            log,
+            collectors,
+            catalog,
+            now,
+            firedKeys,
+            newlyFiredKeys,
+            idempotencyCheck: (rule, currentCard) => {
+              if (
+                (rule.trigger.type !== 'dueSoon' && rule.trigger.type !== 'overdue') ||
+                !currentCard.due
+              ) {
+                return null;
+              }
+              return [dueRuleKey(rule.trigger.type, currentCard.id, currentCard.due, rule.id)];
+            },
+            onRuleApplied: (rule) => {
+              lastRuleId = rule.id;
+              lastRuleName = rule.name;
+            },
+          },
+        );
+        current = result.card;
+        if (result.touched) {
+          applied += 1;
+          cardTouched = true;
+        }
+        if (!current.due || current.dueComplete || current.closed || result.stopped) break;
+      }
+      if (cardTouched && !current.closed) {
+        touched.push({ card: current, previousBoardId: card.idBoard });
+      }
+    }
+
+    if (newlyFiredKeys.size > 0) {
+      await markRulesFired(Array.from(newlyFiredKeys));
+    }
+    if (touched.length > 0) {
+      const touchedCards = touched.map((entry) => entry.card);
+      await Promise.all(
+        touched.map((entry) =>
+          patchCardInCaches(entry.card, entry.previousBoardId, { invalidateSearch: false }),
+        ),
+      );
+      await this.rememberProcessCards(touchedCards);
+      await cacheDeleteByPrefix('search:');
+      await mergeSyncSnapshot(touchedCards);
+    }
+    await recordRuleApplications(counts, 'auto');
+    await pushRuleLog(log);
+    if (this.hasRunChanges(collectors)) {
+      await pushRuleRun({
+        id: `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        at: Date.now(),
+        ruleId: counts.size === 1 ? lastRuleId : 'auto-due',
+        ruleName:
+          counts.size === 1
+            ? lastRuleName || 'Regra de prazo'
+            : `Regras de prazo (${counts.size})`,
+        source: 'auto',
+        ...collectors,
+      });
+    }
+    return { applied };
+  }
+
+  /**
+   * Desfaz uma execução de regras (manual ou automática): devolve cartões à
+   * lista/quadro de origem, reverte etiquetas, membros, datas, conclusão,
+   * textos, arquivamento, remove comentários e arquiva cartões de acompanhamento criados.
+   */
+  async undoRuleRun(runId?: string): Promise<{ reverted: number; total: number; cards: number }> {
+    const runs = await getRuleRuns();
+    const run = runId ? runs.find((item) => item.id === runId) : runs[0];
     if (!run) {
       throw new TrelloError('validation', 'Nenhuma aplicação em massa para desfazer.');
     }
@@ -1480,7 +2085,12 @@ export class TrelloRepository {
       try {
         const card = await this.getCard(move.cardId, true);
         if (card.idList !== move.toListId) continue;
-        await this.client.put(`/cards/${card.id}`, { idList: move.fromListId });
+        if (move.toBoardId && card.idBoard !== move.toBoardId) continue;
+        const body: Record<string, string> = { idList: move.fromListId };
+        if (move.fromBoardId && move.fromBoardId !== move.toBoardId) {
+          body.idBoard = move.fromBoardId;
+        }
+        await this.client.put(`/cards/${card.id}`, body);
         touched.push(await this.getCard(card.id, true));
         reverted += 1;
       } catch {
@@ -1502,6 +2112,23 @@ export class TrelloRepository {
         reverted += 1;
       } catch {
         // etiqueta removida ou cartão apagado: mantém como está
+      }
+    }
+
+    for (const change of run.members ?? []) {
+      try {
+        const card = await this.getCard(change.cardId, true);
+        const has = (card.idMembers ?? []).includes(change.memberId);
+        if (change.added !== has) continue;
+        if (change.added) {
+          await this.client.delete(`/cards/${card.id}/idMembers/${change.memberId}`);
+        } else {
+          await this.client.post(`/cards/${card.id}/idMembers`, { value: change.memberId });
+        }
+        touched.push(await this.getCard(card.id, true));
+        reverted += 1;
+      } catch {
+        // membro removido ou cartão apagado
       }
     }
 
@@ -1564,6 +2191,26 @@ export class TrelloRepository {
       }
     }
 
+    for (const archived of run.archived ?? []) {
+      try {
+        await this.client.put(`/cards/${archived.cardId}`, { closed: false });
+        touched.push(await this.getCard(archived.cardId, true));
+        reverted += 1;
+      } catch {
+        // cartão apagado
+      }
+    }
+
+    for (const created of run.createdCards ?? []) {
+      try {
+        await this.client.put(`/cards/${created.cardId}`, { closed: true });
+        await removeCardFromCaches(created.cardId);
+        reverted += 1;
+      } catch {
+        // cartão apagado manualmente
+      }
+    }
+
     for (const comment of run.comments) {
       if (!comment.actionId) continue;
       try {
@@ -1579,13 +2226,17 @@ export class TrelloRepository {
       if (touched.length > 0) await this.rememberProcessCards(touched);
     }
     if (touched.length > 0) await mergeSyncSnapshot(touched);
-    await dropLastRuleRun();
+    await dropRuleRun(run.id);
 
     return {
       reverted,
       total: ruleRunChangeCount(run),
       cards: ruleRunCardCount(run),
     };
+  }
+
+  async undoLastRuleRun(): Promise<{ reverted: number; total: number; cards: number }> {
+    return this.undoRuleRun();
   }
 
   async deleteCard(cardId: string): Promise<void> {
@@ -1726,6 +2377,27 @@ export class TrelloRepository {
     return cacheGetOrSet(`labels:${boardId}`, CACHE_TTL.boardLabels, load);
   }
 
+  async getBoardMembers(boardId: string, fresh = false): Promise<TrelloMember[]> {
+    const load = async () => {
+      const members = await this.client.get<TrelloMember[]>(`/boards/${boardId}/members`, {
+        fields: MEMBER_FIELDS,
+      });
+      return (Array.isArray(members) ? members : [])
+        .filter((member) => Boolean(member?.id))
+        .sort((a, b) =>
+          (a.fullName || a.username || '').localeCompare(b.fullName || b.username || '', 'pt-BR'),
+        );
+    };
+
+    if (fresh) {
+      const members = await load();
+      await cacheSet(`members:${boardId}`, members);
+      return members;
+    }
+
+    return cacheGetOrSet(`members:${boardId}`, CACHE_TTL.boardLabels, load);
+  }
+
   async createLabel(boardId: string, name: string, color: string): Promise<TrelloLabel> {
     const label = await this.client.post<TrelloLabel>('/labels', {
       idBoard: boardId,
@@ -1770,7 +2442,8 @@ export class TrelloRepository {
 
   async addLabelToCard(cardId: string, labelId: string): Promise<TrelloCard> {
     await this.client.post(`/cards/${cardId}/idLabels`, { value: labelId });
-    const card = await this.getCard(cardId, true);
+    let card = await this.getCard(cardId, true);
+    card = await this.runRules(card, { kind: 'labelAdded', labelId });
     await mergeSyncSnapshot([card]);
     await patchCardInCaches(card);
     return card;
@@ -1778,7 +2451,8 @@ export class TrelloRepository {
 
   async removeLabelFromCard(cardId: string, labelId: string): Promise<TrelloCard> {
     await this.client.delete(`/cards/${cardId}/idLabels/${labelId}`);
-    const card = await this.getCard(cardId, true);
+    let card = await this.getCard(cardId, true);
+    card = await this.runRules(card, { kind: 'labelRemoved', labelId });
     await mergeSyncSnapshot([card]);
     await patchCardInCaches(card);
     return card;
@@ -2108,6 +2782,18 @@ export class TrelloRepository {
     if (Object.keys(body).length === 0) return;
     await this.client.put(`/cards/${cardId}/checkItem/${checkItemId}`, body);
     await Promise.all([invalidateCardBadges(cardId), cacheDelete(`checklists:${cardId}`)]);
+    if (patch.state === 'complete') {
+      try {
+        let card = await this.getCard(cardId, true);
+        if ((card.checklistItems ?? 0) > 0 && (card.checklistChecked ?? 0) >= (card.checklistItems ?? 0)) {
+          card = await this.runRules(card, { kind: 'checklistCompleted' });
+          await mergeSyncSnapshot([card]);
+          await patchCardInCaches(card);
+        }
+      } catch {
+        // falha na avaliação da regra não impede marcar o item como concluído
+      }
+    }
   }
 
   async deleteCheckItem(checklistId: string, checkItemId: string): Promise<void> {

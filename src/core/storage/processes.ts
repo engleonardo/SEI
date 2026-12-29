@@ -14,6 +14,10 @@ export interface ProcessRecord {
   url: string;
   origin: string;
   unread: boolean;
+  /** Usuário atribuído ao processo no SEI (quando exibido na lista). */
+  assignee?: string;
+  /** Marcadores do processo no SEI (quando exibidos na lista). */
+  markers?: string[];
   /** Usuário já viu/dispensou a novidade sem que o SEI tenha marcado como lido. */
   acknowledged?: boolean;
   /** Regras de "processo atualizado" já avaliadas para a novidade atual. */
@@ -24,6 +28,30 @@ export interface ProcessRecord {
 }
 
 export type ProcessCatalog = Record<string, ProcessRecord>;
+
+function sanitizeMarkers(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().slice(0, 80);
+    if (!clean) continue;
+    const key = clean.toLocaleLowerCase('pt-BR');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+    if (result.length >= 10) break;
+  }
+  return result.length > 0 ? result : undefined;
+}
+
+function sameMarkers(a?: string[], b?: string[]): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  if (listA.length !== listB.length) return false;
+  return listA.every((item, index) => item === listB[index]);
+}
 
 function sanitizeRecord(value: unknown, fallbackNumber?: string): ProcessRecord | null {
   if (!value || typeof value !== 'object') return null;
@@ -38,6 +66,9 @@ function sanitizeRecord(value: unknown, fallbackNumber?: string): ProcessRecord 
     (url ? normalizeOrigin(url) : null) ??
     '';
 
+  const assignee = typeof raw.assignee === 'string' ? raw.assignee.trim().slice(0, 80) : '';
+  const markers = sanitizeMarkers(raw.markers);
+
   return {
     number,
     specification: typeof raw.specification === 'string' ? raw.specification.trim() : '',
@@ -45,6 +76,8 @@ function sanitizeRecord(value: unknown, fallbackNumber?: string): ProcessRecord 
     url,
     origin,
     unread: Boolean(raw.unread),
+    assignee: assignee || undefined,
+    markers,
     acknowledged: Boolean(raw.acknowledged),
     seiRuleHandled: Boolean(raw.seiRuleHandled),
     unreadSince:
@@ -116,6 +149,10 @@ export async function upsertProcessRecords(
       : input.unread === false || !sourceUnread
         ? undefined
         : (previous?.unreadSince ?? previous?.updatedAt ?? now);
+    const assignee =
+      input.assignee !== undefined ? sanitized.assignee : previous?.assignee;
+    const markers =
+      input.markers !== undefined ? sanitized.markers : previous?.markers;
     const next: ProcessRecord = {
       ...previous,
       ...sanitized,
@@ -130,6 +167,8 @@ export async function upsertProcessRecords(
       processType: sanitized.processType || previous?.processType || '',
       url: sanitized.url || previous?.url || '',
       origin: sanitized.origin || previous?.origin || '',
+      assignee,
+      markers,
     };
     if (next.unread && !next.seiRuleHandled) pending.push(next.number);
     if (
@@ -145,6 +184,8 @@ export async function upsertProcessRecords(
       previous.url === next.url &&
       previous.origin === next.origin &&
       previous.unread === next.unread &&
+      (previous.assignee ?? '') === (next.assignee ?? '') &&
+      sameMarkers(previous.markers, next.markers) &&
       Boolean(previous.acknowledged) === Boolean(next.acknowledged) &&
       Boolean(previous.seiRuleHandled) === Boolean(next.seiRuleHandled)
     ) {

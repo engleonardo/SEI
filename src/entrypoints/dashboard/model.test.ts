@@ -30,6 +30,7 @@ function card(overrides: Partial<TrelloCard> = {}): TrelloCard {
     idBoard: 'board-1',
     idList: 'list-1',
     idChecklists: [],
+    idMembers: [],
     labels: [{ id: 'label-1', name: 'Urgente', color: 'red' }],
     board: { id: 'board-1', name: 'Contratos' },
     list: { id: 'list-1', name: 'Em análise' },

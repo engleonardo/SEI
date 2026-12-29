@@ -70,6 +70,26 @@ export function copyRulesToBoard(
       else triggerListId = mapped;
     }
 
+    let triggerListIds: string[] | undefined;
+    if (!missing && rule.trigger.listIds && rule.trigger.listIds.length > 0) {
+      triggerListIds = [];
+      for (const listId of rule.trigger.listIds) {
+        const mapped = mapList(listId);
+        if (!mapped) {
+          missing = true;
+          break;
+        }
+        triggerListIds.push(mapped);
+      }
+    }
+
+    let triggerLabelId: string | undefined;
+    if (!missing && rule.trigger.triggerLabelId) {
+      const mapped = mapLabel(rule.trigger.triggerLabelId);
+      if (!mapped) missing = true;
+      else triggerLabelId = mapped.id;
+    }
+
     let triggerLabelIds: string[] | undefined;
     if (!missing && rule.trigger.labelIds && rule.trigger.labelIds.length > 0) {
       triggerLabelIds = [];
@@ -136,6 +156,8 @@ export function copyRulesToBoard(
       trigger: {
         ...rule.trigger,
         listId: triggerListId,
+        listIds: rule.trigger.listIds ? triggerListIds : undefined,
+        triggerLabelId: rule.trigger.triggerLabelId ? triggerLabelId : undefined,
         labelIds: rule.trigger.labelIds ? triggerLabelIds : undefined,
         excludeLabelIds: rule.trigger.excludeLabelIds ? excludeLabelIds : undefined,
       },

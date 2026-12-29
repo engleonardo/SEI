@@ -1,16 +1,19 @@
 import { browser } from 'wxt/browser';
 import type {
   RuleRun,
+  RuleRunArchive,
   RuleRunComment,
   RuleRunComplete,
+  RuleRunCreatedCard,
   RuleRunDate,
   RuleRunLabel,
+  RuleRunMember,
   RuleRunMove,
   RuleRunText,
 } from '../domain/rules';
 
 const RUNS_KEY = 'sei-flow:rule-runs:v1';
-const MAX_RUNS = 5;
+const MAX_RUNS = 15;
 
 function asDate(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null;
@@ -26,6 +29,8 @@ function sanitizeMove(value: unknown): RuleRunMove | null {
     cardName: typeof move.cardName === 'string' ? move.cardName : '',
     fromListId: move.fromListId,
     toListId: move.toListId,
+    fromBoardId: typeof move.fromBoardId === 'string' && move.fromBoardId ? move.fromBoardId : undefined,
+    toBoardId: typeof move.toBoardId === 'string' && move.toBoardId ? move.toBoardId : undefined,
   };
 }
 
@@ -38,6 +43,18 @@ function sanitizeLabel(value: unknown): RuleRunLabel | null {
     cardName: typeof label.cardName === 'string' ? label.cardName : '',
     labelId: label.labelId,
     added: Boolean(label.added),
+  };
+}
+
+function sanitizeMember(value: unknown): RuleRunMember | null {
+  if (!value || typeof value !== 'object') return null;
+  const member = value as Record<string, unknown>;
+  if (typeof member.cardId !== 'string' || typeof member.memberId !== 'string') return null;
+  return {
+    cardId: member.cardId,
+    cardName: typeof member.cardName === 'string' ? member.cardName : '',
+    memberId: member.memberId,
+    added: Boolean(member.added),
   };
 }
 
@@ -91,6 +108,26 @@ function sanitizeText(value: unknown): RuleRunText | null {
   };
 }
 
+function sanitizeArchive(value: unknown): RuleRunArchive | null {
+  if (!value || typeof value !== 'object') return null;
+  const item = value as Record<string, unknown>;
+  if (typeof item.cardId !== 'string') return null;
+  return {
+    cardId: item.cardId,
+    cardName: typeof item.cardName === 'string' ? item.cardName : '',
+  };
+}
+
+function sanitizeCreatedCard(value: unknown): RuleRunCreatedCard | null {
+  if (!value || typeof value !== 'object') return null;
+  const item = value as Record<string, unknown>;
+  if (typeof item.cardId !== 'string') return null;
+  return {
+    cardId: item.cardId,
+    cardName: typeof item.cardName === 'string' ? item.cardName : '',
+  };
+}
+
 function sanitizeList<T>(value: unknown, sanitize: (item: unknown) => T | null): T[] {
   return Array.isArray(value) ? value.map(sanitize).filter((item): item is T => Boolean(item)) : [];
 }
@@ -104,6 +141,7 @@ function sanitizeRun(value: unknown): RuleRun | null {
     at: typeof run.at === 'number' ? run.at : 0,
     ruleId: run.ruleId,
     ruleName: typeof run.ruleName === 'string' ? run.ruleName : 'Regra',
+    source: run.source === 'auto' ? 'auto' : 'manual',
     moves: sanitizeList(run.moves, sanitizeMove),
     labels: sanitizeList(run.labels, sanitizeLabel),
     dates: sanitizeList(run.dates, sanitizeDate),
@@ -111,6 +149,9 @@ function sanitizeRun(value: unknown): RuleRun | null {
     completes: sanitizeList(run.completes, sanitizeComplete),
     descriptions: sanitizeList(run.descriptions, sanitizeText),
     names: sanitizeList(run.names, sanitizeText),
+    members: sanitizeList(run.members, sanitizeMember),
+    archived: sanitizeList(run.archived, sanitizeArchive),
+    createdCards: sanitizeList(run.createdCards, sanitizeCreatedCard),
   };
 }
 
@@ -140,13 +181,18 @@ export async function pushRuleRun(run: RuleRun): Promise<void> {
   }
 }
 
-export async function dropLastRuleRun(): Promise<void> {
+export async function dropRuleRun(runId?: string): Promise<void> {
   const runs = await getRuleRuns();
+  const next = runId ? runs.filter((run) => run.id !== runId) : runs.slice(1);
   try {
-    await browser.storage.local.set({ [RUNS_KEY]: runs.slice(1) });
+    await browser.storage.local.set({ [RUNS_KEY]: next });
   } catch {
     // ignora
   }
+}
+
+export async function dropLastRuleRun(): Promise<void> {
+  await dropRuleRun();
 }
 
 export async function clearRuleRuns(): Promise<void> {

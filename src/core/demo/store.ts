@@ -102,6 +102,7 @@ function makeCard(
     idBoard: board.id,
     idList: list.id,
     idChecklists: input.hasChecklist ? ['demo-checklist-1'] : [],
+    idMembers: [],
     labels,
     board: { id: board.id, name: board.name },
     list: { id: list.id, name: list.name, pos: list.pos },

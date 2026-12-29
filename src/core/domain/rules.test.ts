@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_DATE_OFFSET_DAYS,
+  addBusinessDays,
   createRule,
   defaultRules,
+  describeRuleActionsForCard,
+  evaluateRuleConditions,
+  isValidRuleTime,
   renderRuleComment,
   ruleAppliesNow,
   ruleConflicts,
@@ -17,6 +21,7 @@ import {
   type Rule,
   type RuleRun,
 } from './rules';
+import { RULE_RECIPES, instantiateRecipe } from './rule-recipes';
 
 const card = { idBoard: 'board-1', idList: 'list-1', links: ['11111.111111/2024-11'] };
 const unlinked = { ...card, links: [] };
@@ -627,6 +632,338 @@ describe('regras', () => {
         names: [],
       };
       expect(ruleRunChangeCount(run)).toBe(5);
+    });
+  });
+
+  describe('automações v2', () => {
+    it('calcula dias úteis pulando finais de semana e valida horário HH:MM', () => {
+      // Sexta-feira, 2026-01-02
+      const friday = new Date(2026, 0, 2, 10, 0, 0, 0);
+      const plus1 = addBusinessDays(friday, 1);
+      expect(plus1.getFullYear()).toBe(2026);
+      expect(plus1.getMonth()).toBe(0);
+      expect(plus1.getDate()).toBe(5); // Segunda-feira
+
+      const zero = addBusinessDays(friday, 0);
+      expect(zero.getDate()).toBe(2);
+
+      // Segunda-feira - 1 dia útil = Sexta-feira
+      const monday = new Date(2026, 0, 5, 10, 0, 0, 0);
+      expect(addBusinessDays(monday, -1).getDate()).toBe(2);
+
+      expect(isValidRuleTime('09:30')).toBe(true);
+      expect(isValidRuleTime('18:00')).toBe(true);
+      expect(isValidRuleTime(undefined)).toBe(true);
+      expect(isValidRuleTime('25:00')).toBe(false);
+      expect(isValidRuleTime('9:30')).toBe(false);
+      expect(isValidRuleTime('')).toBe(true);
+    });
+
+    it('suporta ruleDate, ruleDateMatches e ruleDateLabel com dias úteis e horário', () => {
+      const friday = new Date(2026, 0, 2, 9, 0, 0, 0);
+      const due = ruleDate(1, friday, { businessDays: true, time: '17:30' });
+      const parsed = new Date(due);
+      expect(parsed.getDate()).toBe(5);
+      expect(parsed.getHours()).toBe(17);
+      expect(parsed.getMinutes()).toBe(30);
+
+      expect(ruleDateMatches(due, 1, friday, { businessDays: true, time: '17:30' })).toBe(true);
+      expect(ruleDateMatches(due, 1, friday, { businessDays: true, time: '18:00' })).toBe(false);
+      expect(ruleDateLabel(1, { businessDays: true, time: '17:30' })).toBe('em 1 dia útil às 17:30');
+      expect(ruleDateLabel(5, { businessDays: true })).toBe('em 5 dias úteis');
+    });
+
+    it('substitui os novos marcadores de texto em comentários e ações', () => {
+      const rendered = renderRuleComment(
+        '{titulo} | {tipo} | {especificacao} | {marcador} | {atribuido} | {prazo} | {etiquetas}',
+        {
+          cardName: 'Cartão SEI',
+          processType: 'Licitação',
+          specification: 'Compra de TI',
+          markers: ['Prioritário', 'Contrato'],
+          assignee: 'maria.silva',
+          due: new Date(2026, 4, 20, 12, 0, 0).toISOString(),
+          labelNames: ['Urgente', 'TI'],
+        },
+      );
+      expect(rendered).toBe(
+        'Cartão SEI | Licitação | Compra de TI | Prioritário, Contrato | maria.silva | 20/05/2026 | Urgente, TI',
+      );
+    });
+
+    it('dispara e avalia novos gatilhos v2', () => {
+      const reopened = rule({ trigger: { type: 'reopened' }, actions: [{ type: 'moveToTop' }] });
+      expect(ruleMatches(reopened, { kind: 'reopened' }, card)).toBe(true);
+      expect(ruleMatches(reopened, { kind: 'completed' }, card)).toBe(false);
+      expect(ruleAppliesNow(reopened, { ...card, dueComplete: false })).toBe(true);
+      expect(ruleAppliesNow(reopened, { ...card, dueComplete: true })).toBe(false);
+
+      const labelAdded = rule({
+        trigger: { type: 'labelAdded', triggerLabelId: 'lbl-urg' },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(ruleMatches(labelAdded, { kind: 'labelAdded', labelId: 'lbl-urg' }, card)).toBe(true);
+      expect(ruleMatches(labelAdded, { kind: 'labelAdded', labelId: 'lbl-out' }, card)).toBe(false);
+      expect(
+        ruleAppliesNow(labelAdded, { ...card, dueComplete: false, labels: [{ id: 'lbl-urg' }] }),
+      ).toBe(true);
+
+      const labelAddedAny = rule({
+        trigger: { type: 'labelAdded' },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(ruleMatches(labelAddedAny, { kind: 'labelAdded', labelId: 'lbl-qualquer' }, card)).toBe(
+        true,
+      );
+
+      const labelRemoved = rule({
+        trigger: { type: 'labelRemoved', triggerLabelId: 'lbl-urg' },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(ruleMatches(labelRemoved, { kind: 'labelRemoved', labelId: 'lbl-urg' }, card)).toBe(
+        true,
+      );
+      expect(
+        ruleAppliesNow(labelRemoved, { ...card, dueComplete: false, labels: [{ id: 'lbl-out' }] }),
+      ).toBe(true);
+
+      const checklistDone = rule({
+        trigger: { type: 'checklistCompleted' },
+        actions: [{ type: 'markComplete' }],
+      });
+      expect(ruleMatches(checklistDone, { kind: 'checklistCompleted' }, card)).toBe(true);
+      expect(
+        ruleAppliesNow(checklistDone, {
+          ...card,
+          dueComplete: false,
+          checklistItems: 3,
+          checklistChecked: 3,
+        }),
+      ).toBe(true);
+      expect(
+        ruleAppliesNow(checklistDone, {
+          ...card,
+          dueComplete: false,
+          checklistItems: 3,
+          checklistChecked: 2,
+        }),
+      ).toBe(false);
+
+      const now = new Date(2026, 0, 10, 12, 0, 0);
+      const dueInTwoDays = new Date(2026, 0, 12, 12, 0, 0).toISOString();
+      const dueInFiveDays = new Date(2026, 0, 15, 12, 0, 0).toISOString();
+      const overdueDate = new Date(2026, 0, 8, 12, 0, 0).toISOString();
+
+      const dueSoon = rule({
+        trigger: { type: 'dueSoon', dueWithinDays: 2 },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(
+        ruleMatches(dueSoon, { kind: 'dueSoon' }, { ...card, due: dueInTwoDays }, { now }),
+      ).toBe(true);
+      expect(
+        ruleMatches(dueSoon, { kind: 'dueSoon' }, { ...card, due: dueInFiveDays }, { now }),
+      ).toBe(false);
+      expect(
+        ruleAppliesNow(dueSoon, { ...card, dueComplete: false, due: dueInTwoDays }, { now }),
+      ).toBe(true);
+
+      const overdue = rule({
+        trigger: { type: 'overdue' },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(
+        ruleMatches(overdue, { kind: 'overdue' }, { ...card, due: overdueDate }, { now }),
+      ).toBe(true);
+      expect(
+        ruleAppliesNow(overdue, { ...card, dueComplete: false, due: dueInTwoDays }, { now }),
+      ).toBe(false);
+    });
+
+    it('avalia múltiplas listas, matchMode E/OU, texto, metadados SEI, checklist, anexos e membros', () => {
+      const multiList = rule({
+        trigger: { type: 'enterList', listIds: ['list-a', 'list-b'] },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(
+        ruleMatches(multiList, { kind: 'moved', toListId: 'list-b' }, { ...card, idList: 'list-b' }),
+      ).toBe(true);
+      expect(
+        ruleMatches(multiList, { kind: 'moved', toListId: 'list-c' }, { ...card, idList: 'list-c' }),
+      ).toBe(false);
+
+      const richCard = {
+        ...card,
+        name: 'Contrato TI 2026',
+        description: 'Renovação anual do servidor',
+        labels: [{ id: 'l1' }],
+        idMembers: ['m1'],
+        checklistItems: 2,
+        checklistChecked: 2,
+        attachmentCount: 1,
+      };
+      const seiContext = {
+        processRecords: [
+          {
+            processType: 'Licitação',
+            specification: 'Compra de notebooks',
+            markers: ['Prioritário'],
+            assignee: 'ana.souza',
+          },
+        ],
+      };
+
+      const allMode = rule({
+        trigger: {
+          type: 'seiUpdated',
+          matchMode: 'all',
+          textMatch: { target: 'both', mode: 'contains', value: 'renovação' },
+          seiProcessType: 'licitação',
+          seiSpecification: 'notebook',
+          seiMarker: 'priorit',
+          seiAssignee: 'ana.souza',
+          checklistState: 'complete',
+          attachmentState: 'has',
+          memberState: 'specific',
+          memberIds: ['m1'],
+        },
+        actions: [{ type: 'moveToTop' }],
+      });
+      const evalAll = evaluateRuleConditions(allMode, richCard, seiContext);
+      expect(evalAll.passed).toBe(true);
+      expect(evalAll.checks.length).toBeGreaterThanOrEqual(7);
+
+      const notContains = rule({
+        trigger: {
+          type: 'seiUpdated',
+          textMatch: { target: 'name', mode: 'notContains', value: 'Urgente' },
+        },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(evaluateRuleConditions(notContains, richCard).passed).toBe(true);
+
+      const startsWithMatch = rule({
+        trigger: {
+          type: 'seiUpdated',
+          textMatch: { target: 'name', mode: 'startsWith', value: 'contrato ti' },
+        },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(evaluateRuleConditions(startsWithMatch, richCard).passed).toBe(true);
+
+      const anyMode = rule({
+        trigger: {
+          type: 'seiUpdated',
+          matchMode: 'any',
+          checklistState: 'none', // falha
+          attachmentState: 'has', // passa
+        },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(evaluateRuleConditions(anyMode, richCard).passed).toBe(true);
+
+      const allFail = rule({
+        ...anyMode,
+        trigger: { ...anyMode.trigger, matchMode: 'all' },
+      });
+      expect(evaluateRuleConditions(allFail, richCard).passed).toBe(false);
+    });
+
+    it('valida ruleIssue e ruleConflicts para as novas ações v2', () => {
+      expect(
+        ruleIssue(
+          rule({ actions: [{ type: 'moveToBoard', targetBoardId: 'b2', targetListId: '' }] }),
+        ),
+      ).toMatch(/quadro e a lista/);
+      expect(
+        ruleIssue(rule({ actions: [{ type: 'createFollowUpCard' }] })),
+      ).toMatch(/lista de destino/);
+      expect(
+        ruleIssue(rule({ actions: [{ type: 'addMember' }] })),
+      ).toMatch(/responsável/);
+      expect(
+        ruleIssue(
+          rule({
+            actions: [
+              { type: 'addMember', memberId: 'm1' },
+              { type: 'removeMember', memberId: 'm1' },
+            ],
+          }),
+        ),
+      ).toMatch(/mesmo responsável/);
+      expect(
+        ruleIssue(rule({ actions: [{ type: 'archiveCard' }, { type: 'archiveCard' }] })),
+      ).toMatch(/arquivar/);
+      expect(
+        ruleIssue(rule({ actions: [{ type: 'stopChain' }, { type: 'stopChain' }] })),
+      ).toMatch(/encerrar cadeia/);
+      expect(
+        ruleIssue(rule({ actions: [{ type: 'setDueDate', days: 1, time: '99:99' }] })),
+      ).toMatch(/HH:MM/);
+
+      const conflicts = ruleConflicts([
+        rule({
+          id: 'r-board',
+          name: 'Mover quadro',
+          trigger: { type: 'completed' },
+          actions: [{ type: 'moveToBoard', targetBoardId: 'b2', targetListId: 'l9' }],
+        }),
+        rule({
+          id: 'r-list',
+          name: 'Mover lista',
+          trigger: { type: 'completed' },
+          actions: [{ type: 'moveToList', listId: 'l2' }],
+        }),
+        rule({
+          id: 'r-archive',
+          name: 'Arquivar',
+          trigger: { type: 'completed' },
+          actions: [{ type: 'archiveCard' }],
+        }),
+      ]);
+      expect(conflicts['r-board']?.join(' ')).toMatch(/outra lista ou quadro/);
+      expect(conflicts['r-archive']?.join(' ')).toMatch(/Arquiva/);
+    });
+
+    it('gera resumo descritivo das ações para um cartão e instancia receitas', () => {
+      const sample = rule({
+        actions: [
+          { type: 'moveToBoard', targetBoardId: 'b2', targetListId: 'l2' },
+          { type: 'addMember', memberId: 'm1', memberName: 'Ana' },
+          { type: 'setDueDate', days: 2, businessDays: true, time: '16:00' },
+          { type: 'createFollowUpCard', targetListId: 'l3', cloneCard: true },
+          { type: 'stopChain' },
+        ],
+      });
+      const changes = describeRuleActionsForCard(
+        sample,
+        { idBoard: 'board-1', idList: 'list-1', labels: [], idMembers: [] },
+        {
+          boardNames: { b2: 'Arquivo' },
+          listNames: { l2: 'Entrada', l3: 'Acompanhamento' },
+          now: new Date(2026, 0, 2, 10, 0, 0),
+        },
+      );
+      expect(changes).toContain('Mover para "Arquivo" » "Entrada"');
+      expect(changes).toContain('Adicionar responsável "Ana"');
+      expect(changes).toContain('Definir término (em 2 dias úteis às 16:00)');
+      expect(changes).toContain('Clonar cartão em "Acompanhamento"');
+      expect(changes).toContain('Encerrar cadeia de regras');
+
+      expect(RULE_RECIPES.length).toBeGreaterThanOrEqual(8);
+      for (const recipe of RULE_RECIPES) {
+        const instance = instantiateRecipe(
+          recipe.id,
+          'board-1',
+          [{ id: 'list-1', name: 'Análise' }],
+          [{ id: 'lbl-1', name: 'Urgente', color: 'red' }],
+        );
+        expect(instance).not.toBeNull();
+        expect(instance?.boardId).toBe('board-1');
+        expect(instance?.enabled).toBe(false);
+        expect(ruleIssue(instance!)).toBeNull();
+      }
+      expect(instantiateRecipe('nao-existe', 'board-1', [], [])).toBeNull();
     });
   });
 });

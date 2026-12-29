@@ -48,11 +48,31 @@ function createClient(): TrelloClient {
   return new TrelloClient(loadTrelloCredentials, { onUnauthorized: refreshTrelloCredentials });
 }
 
+export const CONFIG_SCHEMA_VERSION = 2;
+
+const KNOWN_CONFIG_KEYS = new Set(['v', 'updatedAt', 'rules', 'settings', 'templates', 'seen']);
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function extractExtraFields(source: Record<string, unknown>): Record<string, unknown> {
+  const extra: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (KNOWN_CONFIG_KEYS.has(key) || FORBIDDEN_KEYS.has(key)) continue;
+    extra[key] = value;
+  }
+  return extra;
+}
+
+function sanitizeExtraFields(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  return extractExtraFields(value as Record<string, unknown>);
+}
+
 interface SyncMeta {
   boardId?: string;
   listId?: string;
   updatedAt: number;
   lastAttemptAt: number;
+  extraFields?: Record<string, unknown>;
 }
 
 interface BoardLite {
@@ -80,6 +100,8 @@ interface RemoteConfig {
   templates?: unknown;
   /** Processos já vistos em formato legado (migrado automaticamente para `seen:*`). */
   seen?: Record<string, number>;
+  /** Campos desconhecidos preservados de versões futuras ao reenviar `config:*`. */
+  extraFields?: Record<string, unknown>;
 }
 
 interface RemoteState {
@@ -146,6 +168,7 @@ async function readMeta(): Promise<SyncMeta> {
       typeof value?.lastAttemptAt === 'number' && Number.isFinite(value.lastAttemptAt)
         ? value.lastAttemptAt
         : 0,
+    extraFields: sanitizeExtraFields(value?.extraFields),
   };
 }
 
@@ -250,16 +273,17 @@ async function ensureList(client: TrelloClient, boardId: string): Promise<ListLi
 
 function parseRemote(json: string): RemoteConfig | null {
   try {
-    const parsed = JSON.parse(json) as Partial<RemoteConfig>;
-    if (!parsed || typeof parsed !== 'object') return null;
+    const parsed = JSON.parse(json) as Partial<RemoteConfig> & Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     if (typeof parsed.updatedAt !== 'number' || !Number.isFinite(parsed.updatedAt)) return null;
     return {
-      v: typeof parsed.v === 'number' ? parsed.v : 1,
+      v: typeof parsed.v === 'number' && Number.isFinite(parsed.v) ? parsed.v : 1,
       updatedAt: parsed.updatedAt,
       rules: Array.isArray(parsed.rules) ? parsed.rules : undefined,
       settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {},
       templates: Array.isArray(parsed.templates) ? parsed.templates : undefined,
       seen: normalizeSeen(parsed.seen),
+      extraFields: extractExtraFields(parsed),
     };
   } catch {
     return null;
@@ -411,8 +435,14 @@ async function writeRemoteConfig(
   }
 
   // `seen` é sincronizado em cartões `seen:*` separados para manter `config:*` enxuto.
-  const { seen: _seen, ...configWithoutSeen } = config;
-  await writeChunks(client, listId, CARD_PREFIX, configCards, JSON.stringify(configWithoutSeen));
+  // Campos desconhecidos de versões futuras são reemitidos para evitar perda de dados.
+  const { seen: _seen, extraFields, ...configWithoutSeen } = config;
+  const serialized = {
+    ...(extraFields ?? {}),
+    ...configWithoutSeen,
+    v: CONFIG_SCHEMA_VERSION,
+  };
+  await writeChunks(client, listId, CARD_PREFIX, configCards, JSON.stringify(serialized));
   return { boardId, listId, seenCards };
 }
 
@@ -427,11 +457,12 @@ async function writeRemoteSeen(
 }
 
 async function localSnapshot(): Promise<RemoteConfig> {
-  const [rules, settings, templates, seen] = await Promise.all([
+  const [rules, settings, templates, seen, meta] = await Promise.all([
     getRules(),
     getSettings(),
     listChecklistTemplates(),
     getSeenProcesses(),
+    readMeta(),
   ]);
   const destination: Partial<Settings> = {};
   for (const key of DESTINATION_KEYS) {
@@ -440,7 +471,15 @@ async function localSnapshot(): Promise<RemoteConfig> {
   // Sempre inclui o mapa (mesmo vazio) para que remover a última cor sincronize a remoção.
   destination.boardColors = settings.boardColors ?? {};
   destination.boardColorCards = settings.boardColorCards === true;
-  return { v: 1, updatedAt: Date.now(), rules, settings: destination, templates, seen };
+  return {
+    v: CONFIG_SCHEMA_VERSION,
+    updatedAt: Date.now(),
+    rules,
+    settings: destination,
+    templates,
+    seen,
+    extraFields: meta.extraFields,
+  };
 }
 
 function ruleSignature(rule: Record<string, unknown>): string {
@@ -578,8 +617,16 @@ async function mergeSnapshotForPush(
   const remoteSeen = remote?.seen ?? {};
   await applyRemoteSeen(remoteSeen);
   const mergedSeen = mergeSeenMaps(snapshot.seen ?? {}, remoteSeen);
+  const mergedExtraFields = {
+    ...(snapshot.extraFields ?? {}),
+    ...(remote?.config?.extraFields ?? {}),
+  };
   if (meta.updatedAt !== 0 || !remote?.config) {
-    return { snapshot: { ...snapshot, seen: mergedSeen }, remote, mergedSeen };
+    return {
+      snapshot: { ...snapshot, seen: mergedSeen, extraFields: mergedExtraFields },
+      remote,
+      mergedSeen,
+    };
   }
 
   const localRules = snapshot.rules;
@@ -613,12 +660,13 @@ async function mergeSnapshotForPush(
     delete localSettings.boardColorCards;
   }
   const merged: RemoteConfig = {
-    v: 1,
+    v: CONFIG_SCHEMA_VERSION,
     updatedAt: Date.now(),
     rules: useRemoteRules ? remoteRules : snapshot.rules,
     settings: { ...remoteSettings, ...localSettings },
     templates: useRemoteTemplates ? remoteTemplates : snapshot.templates,
     seen: mergedSeen,
+    extraFields: mergedExtraFields,
   };
 
   if (useRemoteRules) await saveRules(remoteRules as Rule[]);
@@ -721,6 +769,7 @@ async function pushConfig(
     listId: info.listId,
     updatedAt: snapshot.updatedAt,
     lastAttemptAt: Date.now(),
+    extraFields: snapshot.extraFields,
   });
   pendingPush = false;
   await clearDirty();
@@ -814,7 +863,13 @@ async function runSync(options: { force?: boolean } = {}): Promise<SyncResult> {
       await clearSeenDirty();
     }
     await markSyncChanged();
-    await writeMeta({ boardId, listId, updatedAt: config.updatedAt, lastAttemptAt: now });
+    await writeMeta({
+      boardId,
+      listId,
+      updatedAt: config.updatedAt,
+      lastAttemptAt: now,
+      extraFields: config.extraFields,
+    });
     return { pulled: true, pushed: false, updatedAt: config.updatedAt };
   }
 
@@ -830,7 +885,13 @@ async function runSync(options: { force?: boolean } = {}): Promise<SyncResult> {
     await clearSeenDirty();
   }
 
-  await writeMeta({ boardId, listId, updatedAt: config.updatedAt, lastAttemptAt: now });
+  await writeMeta({
+    boardId,
+    listId,
+    updatedAt: config.updatedAt,
+    lastAttemptAt: now,
+    extraFields: config.extraFields ?? meta.extraFields,
+  });
   return { pulled: false, pushed: false, updatedAt: config.updatedAt };
 }
 

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { TrelloBoard, TrelloLabel, TrelloList } from '../../../core/domain/types';
+import type { TrelloBoard, TrelloLabel, TrelloList, TrelloMember } from '../../../core/domain/types';
 import {
-  MAX_DATE_OFFSET_DAYS,
+  DEFAULT_DUE_SOON_DAYS,
+  MAX_DUE_SOON_DAYS,
   RULE_ACTION_LABELS,
   RULE_COMMENT_PLACEHOLDERS,
   RULE_TRIGGER_LABELS,
@@ -14,10 +15,11 @@ import {
   type Rule,
   type RuleAction,
   type RuleActionType,
-  type RuleDueState,
   type RuleRun,
+  type RuleTrigger,
   type RuleTriggerType,
 } from '../../../core/domain/rules';
+import { instantiateRecipe } from '../../../core/domain/rule-recipes';
 import { parseRulesImport } from '../../../core/domain/rule-import';
 import { copyRulesToBoard } from '../../../core/domain/rule-copy';
 import { callRpc, errorMessage } from '../../../core/messaging/client';
@@ -27,12 +29,30 @@ import type { ChecklistTemplate } from '../../../core/storage/checklist-template
 import { watchSyncChanges } from '../../../core/storage/sync-tick';
 import { Icon } from '../../../ui/icons';
 import { ConfirmDialog, Modal } from '../../../ui/components/Modal';
-import { DescriptionEditor } from '../../../ui/components/DescriptionEditor';
-import { LabelMultiSelect } from './rules/LabelMultiSelect';
 import { ChecklistTemplatesManager } from './ChecklistTemplatesManager';
+import { RuleActionOptions } from './rules/RuleActionOptions';
+import { RuleApplyPreviewModal, type RulePreviewItem } from './rules/RuleApplyPreviewModal';
+import { RuleConditionsEditor } from './rules/RuleConditionsEditor';
+import { RuleRecipesModal } from './rules/RuleRecipesModal';
+import { RuleRunsHistory } from './rules/RuleRunsHistory';
+import { RuleTesterModal } from './rules/RuleTesterModal';
 import { SectionCard, Spinner, StatusPill, type Notice } from './shared';
 
 const UNASSIGNED_BOARD = '__none__';
+
+const TRIGGER_ORDER: RuleTriggerType[] = [
+  'created',
+  'completed',
+  'reopened',
+  'enterList',
+  'enterAnyList',
+  'seiUpdated',
+  'labelAdded',
+  'labelRemoved',
+  'checklistCompleted',
+  'dueSoon',
+  'overdue',
+];
 
 export function RulesSection({
   boards,
@@ -49,18 +69,20 @@ export function RulesSection({
   const [syncing, setSyncing] = useState(false);
   const [lists, setLists] = useState<Record<string, TrelloList[]>>({});
   const [labels, setLabels] = useState<Record<string, TrelloLabel[]>>({});
+  const [members, setMembers] = useState<Record<string, TrelloMember[]>>({});
   const [busyRule, setBusyRule] = useState<string | null>(null);
   const [confirmApply, setConfirmApply] = useState<{
     rule: Rule;
     matching: number;
     total: number;
+    items: RulePreviewItem[];
   } | null>(null);
   const [applying, setApplying] = useState(false);
-  const [lastRun, setLastRun] = useState<RuleRun | null>(null);
+  const [runs, setRuns] = useState<RuleRun[]>([]);
   const [stats, setStats] = useState<RuleStats>({});
   const [log, setLog] = useState<RuleLogEntry[]>([]);
   const [checklistTemplates, setChecklistTemplates] = useState<ChecklistTemplate[]>([]);
-  const [undoOpen, setUndoOpen] = useState(false);
+  const [undoRun, setUndoRun] = useState<RuleRun | null>(null);
   const [undoing, setUndoing] = useState(false);
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved');
   const [exportOpen, setExportOpen] = useState(false);
@@ -74,6 +96,8 @@ export function RulesSection({
   const [copySource, setCopySource] = useState('');
   const [copyTarget, setCopyTarget] = useState('');
   const [copying, setCopying] = useState(false);
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [testingRule, setTestingRule] = useState<Rule | null>(null);
   const queue = useRef<Promise<void>>(Promise.resolve());
   const saveSeq = useRef(0);
   const pendingSaves = useRef(0);
@@ -81,13 +105,15 @@ export function RulesSection({
   const textSaveTimer = useRef<number | null>(null);
   const textSaveDirty = useRef(false);
   const mountedRef = useRef(true);
+  const requestedListsRef = useRef(new Set<string>());
   const hasUnassignedRules = rules.some((rule) => !rule.boardId);
 
-  const loadLastRun = useCallback(async () => {
+  const loadRuns = useCallback(async () => {
     try {
-      setLastRun(await callRpc('rules:last-run', undefined));
+      const value = await callRpc('rules:runs', undefined);
+      setRuns(Array.isArray(value) ? value : []);
     } catch {
-      setLastRun(null);
+      setRuns([]);
     }
   }, []);
 
@@ -118,18 +144,34 @@ export function RulesSection({
     }
   }, []);
 
+  const ensureBoardLists = useCallback((boardId: string) => {
+    if (!boardId || requestedListsRef.current.has(boardId)) return;
+    requestedListsRef.current.add(boardId);
+    callRpc('trello:lists', { boardId, fresh: false })
+      .then((boardLists) => {
+        setLists((previous) => ({ ...previous, [boardId]: boardLists }));
+      })
+      .catch(() => {
+        requestedListsRef.current.delete(boardId);
+      });
+  }, []);
+
   const loadBoardData = useCallback(
     async (boardId: string) => {
       if (!boardId) return;
+      requestedListsRef.current.add(boardId);
       setLists((previous) => (previous[boardId] ? previous : { ...previous, [boardId]: [] }));
       setLabels((previous) => (previous[boardId] ? previous : { ...previous, [boardId]: [] }));
+      setMembers((previous) => (previous[boardId] ? previous : { ...previous, [boardId]: [] }));
       try {
-        const [boardLists, boardLabels] = await Promise.all([
+        const [boardLists, boardLabels, boardMembers] = await Promise.all([
           callRpc('trello:lists', { boardId, fresh: true }),
           callRpc('trello:board-labels', { boardId }),
+          callRpc('trello:board-members', { boardId }).catch(() => [] as TrelloMember[]),
         ]);
         setLists((previous) => ({ ...previous, [boardId]: boardLists }));
         setLabels((previous) => ({ ...previous, [boardId]: boardLabels }));
+        setMembers((previous) => ({ ...previous, [boardId]: boardMembers }));
       } catch (cause) {
         notify({ kind: 'error', text: errorMessage(cause) });
       }
@@ -142,6 +184,7 @@ export function RulesSection({
     callRpc('rules:list', undefined)
       .then((value) => {
         if (!active) return;
+        rulesRef.current = value;
         setRules(value);
         setActiveBoardId((previous) => {
           if (previous === UNASSIGNED_BOARD) return previous;
@@ -151,6 +194,11 @@ export function RulesSection({
           if (value.some((rule) => !rule.boardId)) return UNASSIGNED_BOARD;
           return previous || '';
         });
+        for (const rule of value) {
+          for (const action of rule.actions) {
+            if (action.targetBoardId) ensureBoardLists(action.targetBoardId);
+          }
+        }
       })
       .catch((cause) => {
         if (active) notify({ kind: 'error', text: errorMessage(cause) });
@@ -158,41 +206,35 @@ export function RulesSection({
       .finally(() => {
         if (active) setLoading(false);
       });
-    void loadLastRun();
+    void loadRuns();
     void loadStats();
     void loadLog();
     void loadChecklistTemplates();
     return () => {
       active = false;
     };
-  }, [loadChecklistTemplates, loadLastRun, loadLog, loadStats, notify]);
+  }, [ensureBoardLists, loadChecklistTemplates, loadLog, loadRuns, loadStats, notify]);
 
-  // Se ainda não há regra, usa o primeiro quadro disponível como contexto.
   useEffect(() => {
     if (activeBoardId) return;
     const first = boards[0]?.id;
     if (first) setActiveBoardId(first);
   }, [boards, activeBoardId]);
 
-  // Se o usuário atribuir/remover todos os modelos sem quadro, sai da visão "Sem quadro".
   useEffect(() => {
     if (activeBoardId !== UNASSIGNED_BOARD || hasUnassignedRules) return;
     const first = boards[0]?.id;
     if (first) setActiveBoardId(first);
   }, [activeBoardId, boards, hasUnassignedRules]);
 
-  // Carrega listas e etiquetas do quadro em edição (e de novo ao trocar).
   useEffect(() => {
     if (activeBoardId && activeBoardId !== UNASSIGNED_BOARD) {
       void loadBoardData(activeBoardId);
     }
   }, [activeBoardId, loadBoardData]);
 
-  // O background pode puxar configuração nova (login/alarme); recarrega a lista.
   useEffect(() => {
     return watchSyncChanges(() => {
-      // Não recarrega enquanto o usuário edita ou há salvamento pendente (o
-      // próprio salvamento dispara o sync e poderia trazer o estado antigo).
       const focused = document.activeElement;
       if (
         focused instanceof HTMLTextAreaElement ||
@@ -207,12 +249,15 @@ export function RulesSection({
       void callRpc('rules:list', undefined)
         .then((value) => {
           if (pendingSaves.current > 0) return;
-          setRules(Array.isArray(value) ? value : []);
+          const next = Array.isArray(value) ? value : [];
+          rulesRef.current = next;
+          setRules(next);
         })
         .catch(() => undefined);
       void loadChecklistTemplates();
+      void loadRuns();
     });
-  }, [loadChecklistTemplates]);
+  }, [loadChecklistTemplates, loadRuns]);
 
   useEffect(() => {
     const closeMenus = (event: PointerEvent) => {
@@ -228,48 +273,6 @@ export function RulesSection({
     document.addEventListener('pointerdown', closeMenus, true);
     return () => document.removeEventListener('pointerdown', closeMenus, true);
   }, []);
-
-  const matchesActiveBoard = (rule: Rule) =>
-    activeBoardId === UNASSIGNED_BOARD ? !rule.boardId : rule.boardId === activeBoardId;
-
-  const boardRules = useMemo(
-    () =>
-      rules.filter((rule) =>
-        activeBoardId === UNASSIGNED_BOARD ? !rule.boardId : rule.boardId === activeBoardId,
-      ),
-    [rules, activeBoardId],
-  );
-
-  const conflicts = useMemo(() => ruleConflicts(rules), [rules]);
-
-  const syncNow = async () => {
-    if (demoMode) {
-      notify({ kind: 'info', text: 'Indisponível no modo sem Trello.' });
-      return;
-    }
-    setSyncing(true);
-    try {
-      // Termina de salvar o que está pendente antes de comparar com o remoto.
-      flushTextSave();
-      await queue.current;
-      const result = await callRpc('sync:config', { force: true });
-      const fresh = await callRpc('rules:list', undefined);
-      rulesRef.current = fresh;
-      setRules(fresh);
-      notify({
-        kind: 'success',
-        text: result.pulled
-          ? 'Regras sincronizadas do Trello.'
-          : result.pushed
-            ? 'Configuração enviada ao Trello.'
-            : 'A configuração já estava atualizada.',
-      });
-    } catch (cause) {
-      notify({ kind: 'error', text: errorMessage(cause) });
-    } finally {
-      setSyncing(false);
-    }
-  };
 
   useEffect(() => {
     rulesRef.current = rules;
@@ -323,6 +326,47 @@ export function RulesSection({
       flushTextSave(false);
     };
   }, [flushTextSave]);
+
+  const matchesActiveBoard = (rule: Rule) =>
+    activeBoardId === UNASSIGNED_BOARD ? !rule.boardId : rule.boardId === activeBoardId;
+
+  const boardRules = useMemo(
+    () =>
+      rules.filter((rule) =>
+        activeBoardId === UNASSIGNED_BOARD ? !rule.boardId : rule.boardId === activeBoardId,
+      ),
+    [rules, activeBoardId],
+  );
+
+  const conflicts = useMemo(() => ruleConflicts(rules), [rules]);
+
+  const syncNow = async () => {
+    if (demoMode) {
+      notify({ kind: 'info', text: 'Indisponível no modo sem Trello.' });
+      return;
+    }
+    setSyncing(true);
+    try {
+      flushTextSave();
+      await queue.current;
+      const result = await callRpc('sync:config', { force: true });
+      const fresh = await callRpc('rules:list', undefined);
+      rulesRef.current = fresh;
+      setRules(fresh);
+      notify({
+        kind: 'success',
+        text: result.pulled
+          ? 'Regras sincronizadas do Trello.'
+          : result.pushed
+            ? 'Configuração enviada ao Trello.'
+            : 'A configuração já estava atualizada.',
+      });
+    } catch (cause) {
+      notify({ kind: 'error', text: errorMessage(cause) });
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const persist = (next: Rule[], message?: string) => {
     clearPendingTextSave();
@@ -392,7 +436,7 @@ export function RulesSection({
     }
     const payload = {
       app: 'sei-flow-rules',
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       rules,
     };
@@ -445,7 +489,6 @@ export function RulesSection({
   const commitImport = async (imported: Rule[], mode: 'merge' | 'replace') => {
     setImporting(true);
     try {
-      // Garante que nenhuma edição pendente sobrescreva a importação.
       if (mode === 'merge') flushTextSave();
       else clearPendingTextSave();
       await queue.current;
@@ -457,6 +500,7 @@ export function RulesSection({
       const saved = await callRpc('rules:save', { rules: next });
       saveSeq.current += 1;
       setSaveState('saved');
+      rulesRef.current = saved;
       setRules(saved);
 
       const boardIds = new Set(saved.map((rule) => rule.boardId).filter(Boolean));
@@ -500,21 +544,34 @@ export function RulesSection({
     else persist(next);
   };
 
+  const updateTrigger = (ruleId: string, patch: Partial<RuleTrigger>, debounced = false) => {
+    const next = rulesRef.current.map((rule) =>
+      rule.id === ruleId ? { ...rule, trigger: { ...rule.trigger, ...patch } } : rule,
+    );
+    if (debounced) persistDebounced(next);
+    else persist(next);
+  };
+
   const assignRuleBoard = (rule: Rule, boardId: string) => {
     updateRule(rule.id, {
       boardId,
       trigger: {
         ...rule.trigger,
         listId: undefined,
+        listIds: undefined,
+        triggerLabelId: undefined,
         labelIds: undefined,
         excludeLabelIds: undefined,
         labelMode: undefined,
+        memberIds: undefined,
       },
       actions: rule.actions.map((action) => ({
         ...action,
         listId: undefined,
         labelId: undefined,
         labelName: undefined,
+        memberId: undefined,
+        memberName: undefined,
       })),
     });
     if (boardId) {
@@ -541,8 +598,10 @@ export function RulesSection({
   };
 
   const addAction = (rule: Rule) => {
-    const hasMove = rule.actions.some((action) => action.type === 'moveToList');
-    const next = rules.map((item) =>
+    const hasMove = rule.actions.some(
+      (action) => action.type === 'moveToList' || action.type === 'moveToBoard',
+    );
+    const next = rulesRef.current.map((item) =>
       item.id === rule.id
         ? {
             ...item,
@@ -557,7 +616,7 @@ export function RulesSection({
   };
 
   const removeAction = (ruleId: string, index: number) => {
-    const next = rules.map((rule) =>
+    const next = rulesRef.current.map((rule) =>
       rule.id === ruleId
         ? { ...rule, actions: rule.actions.filter((_, actionIndex) => actionIndex !== index) }
         : rule,
@@ -568,7 +627,7 @@ export function RulesSection({
   const removeRule = (ruleId: string) => {
     if (draftRuleId === ruleId) setDraftRuleId(null);
     persist(
-      rules.filter((rule) => rule.id !== ruleId),
+      rulesRef.current.filter((rule) => rule.id !== ruleId),
       'Regra removida.',
     );
   };
@@ -582,12 +641,12 @@ export function RulesSection({
     if (!moved) return;
     reordered.splice(target, 0, moved);
     let cursor = 0;
-    const next = rules.map((rule) => (matchesActiveBoard(rule) ? reordered[cursor++]! : rule));
+    const next = rulesRef.current.map((rule) => (matchesActiveBoard(rule) ? reordered[cursor++]! : rule));
     persist(next, 'Ordem das regras atualizada.');
   };
 
   const duplicateRule = (rule: Rule) => {
-    const index = rules.findIndex((item) => item.id === rule.id);
+    const index = rulesRef.current.findIndex((item) => item.id === rule.id);
     if (index < 0) return;
     const copy: Rule = {
       ...rule,
@@ -597,7 +656,7 @@ export function RulesSection({
       trigger: { ...rule.trigger },
       actions: rule.actions.map((action) => ({ ...action })),
     };
-    const next = [...rules];
+    const next = [...rulesRef.current];
     next.splice(index + 1, 0, copy);
     setRuleSearch('');
     setRuleStatus('all');
@@ -616,7 +675,26 @@ export function RulesSection({
     setRuleStatus('all');
     setRuleSort('order');
     setDraftRuleId(draft.id);
-    persist([...rules, draft], 'Regra criada. Escolha o gatilho e as ações.');
+    persist([...rulesRef.current, draft], 'Regra criada. Escolha o gatilho e as ações.');
+  };
+
+  const useRecipe = (recipeId: string) => {
+    const boardId = activeBoardId === UNASSIGNED_BOARD ? '' : activeBoardId;
+    const created = instantiateRecipe(
+      recipeId,
+      boardId,
+      boardLists(boardId),
+      boardLabels(boardId),
+    );
+    if (!created) return;
+    setRuleSearch('');
+    setRuleStatus('all');
+    setDraftRuleId(null);
+    setRecipesOpen(false);
+    persist(
+      [...rulesRef.current, created],
+      'Modelo adicionado (desativado). Revise os campos antes de ativar.',
+    );
   };
 
   const openCopy = () => {
@@ -669,13 +747,12 @@ export function RulesSection({
         return;
       }
 
-      // As regras copiadas já aparecem com as listas/etiquetas do destino.
       setLists((previous) => ({ ...previous, [copyTarget]: targetLists }));
       setLabels((previous) => ({ ...previous, [copyTarget]: targetLabels }));
       setActiveBoardId(copyTarget);
 
       persist(
-        [...rules, ...result.rules],
+        [...rulesRef.current, ...result.rules],
         `${result.copied} regra(s) copiada(s).${
           result.skipped > 0 ? ` ${result.skipped} ignorada(s) por lista/etiqueta ausente.` : ''
         }`,
@@ -693,6 +770,8 @@ export function RulesSection({
       notify({ kind: 'info', text: 'Indisponível no modo sem Trello.' });
       return;
     }
+    flushTextSave();
+    await queue.current;
     const issue = ruleIssue(rule);
     if (issue) {
       notify({ kind: 'error', text: issue });
@@ -700,15 +779,20 @@ export function RulesSection({
     }
     setBusyRule(rule.id);
     try {
-      const preview = await callRpc('rules:apply-now', { ruleId: rule.id, dryRun: true });
+      const preview = await callRpc('rules:preview-apply', { ruleId: rule.id });
       if (preview.applied === 0) {
         notify({
           kind: 'info',
-          text: 'Nenhum cartão vinculado está na condição desta regra agora. Nada foi alterado.',
+          text: 'Nenhum cartão está na condição desta regra agora. Nada foi alterado.',
         });
         return;
       }
-      setConfirmApply({ rule, matching: preview.applied, total: preview.total });
+      setConfirmApply({
+        rule,
+        matching: preview.applied,
+        total: preview.total,
+        items: preview.items,
+      });
     } catch (cause) {
       notify({ kind: 'error', text: errorMessage(cause) });
     } finally {
@@ -727,11 +811,10 @@ export function RulesSection({
         text:
           failed > 0
             ? `Regra aplicada em ${result.applied} de ${result.total} cartões; ${failed} falharam. Tente novamente.`
-            : `Regra aplicada em ${result.applied} de ${result.total} cartões vinculados.`,
+            : `Regra aplicada em ${result.applied} de ${result.total} cartões.`,
       });
       setConfirmApply(null);
-      await Promise.all([loadLastRun(), loadStats()]);
-      await loadLog();
+      await Promise.all([loadRuns(), loadStats(), loadLog()]);
     } catch (cause) {
       notify({ kind: 'error', text: errorMessage(cause) });
     } finally {
@@ -739,17 +822,17 @@ export function RulesSection({
     }
   };
 
-  const undoLastRun = async () => {
+  const confirmUndoRun = async () => {
+    if (!undoRun) return;
     setUndoing(true);
     try {
-      const result = await callRpc('rules:undo', undefined);
+      const result = await callRpc('rules:undo', { runId: undoRun.id });
       notify({
         kind: 'success',
         text: `${result.reverted} de ${result.total} alterações revertidas em ${result.cards} cartões.`,
       });
-      setUndoOpen(false);
-      await Promise.all([loadLastRun(), loadStats()]);
-      await loadLog();
+      setUndoRun(null);
+      await Promise.all([loadRuns(), loadStats(), loadLog()]);
     } catch (cause) {
       notify({ kind: 'error', text: errorMessage(cause) });
     } finally {
@@ -757,15 +840,15 @@ export function RulesSection({
     }
   };
 
+  const boardLists = useCallback((boardId: string) => lists[boardId] ?? [], [lists]);
+  const boardLabels = useCallback((boardId: string) => labels[boardId] ?? [], [labels]);
+  const boardMembers = useCallback((boardId: string) => members[boardId] ?? [], [members]);
+
   const triggerSummary = (rule: Rule) => {
     const label = RULE_TRIGGER_LABELS[rule.trigger.type];
-    if (rule.trigger.type === 'enterList') {
+    if (rule.trigger.type === 'enterList' || rule.trigger.type === 'seiUpdated') {
       const list = boardLists(rule.boardId).find((item) => item.id === rule.trigger.listId);
       return list ? `${label} "${list.name}"` : label;
-    }
-    if (rule.trigger.type === 'seiUpdated' && rule.trigger.listId) {
-      const list = boardLists(rule.boardId).find((item) => item.id === rule.trigger.listId);
-      return list ? `${label} (lista "${list.name}")` : label;
     }
     return label;
   };
@@ -794,9 +877,6 @@ export function RulesSection({
     updateRule(rule.id, { enabled: !rule.enabled });
   };
 
-  const boardLists = useCallback((boardId: string) => lists[boardId] ?? [], [lists]);
-  const boardLabels = useCallback((boardId: string) => labels[boardId] ?? [], [labels]);
-
   const [ruleSearch, setRuleSearch] = useState('');
   const [ruleStatus, setRuleStatus] = useState<'all' | 'on' | 'off'>('all');
   const [ruleSort, setRuleSort] = useState<'order' | 'name' | 'enabled' | 'trigger'>('order');
@@ -818,11 +898,9 @@ export function RulesSection({
         ...rule.actions.map((action) => RULE_ACTION_LABELS[action.type] ?? ''),
         ...(rule.trigger.labelIds ?? []).map(labelName),
         ...(rule.trigger.excludeLabelIds ?? []).map(labelName),
+        ...rule.actions.map((action) => (action.type === 'moveToList' ? listName(action.listId) : '')),
         ...rule.actions.map((action) =>
-          action.type === 'moveToList' ? listName(action.listId) : '',
-        ),
-        ...rule.actions.map((action) =>
-          action.type === 'addLabel' || action.type === 'removeLabel' ? action.labelName ?? '' : '',
+          action.type === 'addLabel' || action.type === 'removeLabel' ? (action.labelName ?? '') : '',
         ),
         rule.trigger.type === 'enterList' ? listName(rule.trigger.listId) : '',
       ];
@@ -832,8 +910,7 @@ export function RulesSection({
     if (ruleSort === 'name') sorted.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'pt-BR'));
     else if (ruleSort === 'enabled') sorted.sort((a, b) => Number(b.enabled) - Number(a.enabled));
     else if (ruleSort === 'trigger') {
-      const order: RuleTriggerType[] = ['created', 'completed', 'enterList', 'enterAnyList', 'seiUpdated'];
-      sorted.sort((a, b) => order.indexOf(a.trigger.type) - order.indexOf(b.trigger.type));
+      sorted.sort((a, b) => TRIGGER_ORDER.indexOf(a.trigger.type) - TRIGGER_ORDER.indexOf(b.trigger.type));
     }
     return sorted;
   }, [boardRules, boardLists, boardLabels, ruleSearch, ruleStatus, ruleSort]);
@@ -841,9 +918,8 @@ export function RulesSection({
   const flatRuleItems = useMemo(() => {
     const items: Array<{ key: string; title?: string; count?: number; rule?: Rule }> = [];
     if (ruleGroup === 'trigger') {
-      const order: RuleTriggerType[] = ['created', 'completed', 'enterList', 'enterAnyList', 'seiUpdated'];
       const groups = new Map<RuleTriggerType, Rule[]>();
-      for (const type of order) groups.set(type, []);
+      for (const type of TRIGGER_ORDER) groups.set(type, []);
       for (const rule of visibleRules) groups.get(rule.trigger.type)?.push(rule);
       for (const [type, list] of groups) {
         if (list.length === 0) continue;
@@ -888,6 +964,8 @@ export function RulesSection({
     }
   };
 
+  const activeBoardName = boards.find((board) => board.id === activeBoardId)?.name ?? '';
+
   return (
     <>
       <SectionCard
@@ -899,6 +977,10 @@ export function RulesSection({
             <button type="button" className="sfo-btn sfo-btn--primary" onClick={addRule}>
               <Icon name="plus" size={14} />
               Nova regra
+            </button>
+            <button type="button" className="sfo-btn" onClick={() => setRecipesOpen(true)}>
+              <Icon name="checklist" size={14} />
+              Modelos prontos
             </button>
             <button type="button" className="sfo-btn" onClick={saveNow} disabled={saveState === 'saving'}>
               {saveState === 'saving' ? <Spinner /> : <Icon name="check" size={14} />}
@@ -927,7 +1009,9 @@ export function RulesSection({
               <Icon name="copy" size={14} />
               Copiar regras
             </button>
-            <span className="sfo-hint">Backup completo (configurações + regras) em Opções → Backup e importação.</span>
+            <span className="sfo-hint">
+              Backup completo (configurações + regras) em Opções → Backup e importação.
+            </span>
             <span className={`sfo-rules-save${saveState === 'error' ? ' sfo-rules-save--error' : ''}`}>
               {saveState === 'saving' ? (
                 <Spinner />
@@ -949,19 +1033,7 @@ export function RulesSection({
           </div>
         }
       >
-        {lastRun && (
-          <div className="sfo-rules-undo">
-            <span className="sfo-rules-undo__text">
-              <Icon name="clock" size={13} />
-              Última aplicação manual: <strong>{lastRun.ruleName}</strong> em {ruleRunCardCount(lastRun)}{' '}
-              cartões · {new Date(lastRun.at).toLocaleString('pt-BR')}
-            </span>
-            <button type="button" className="sfo-btn sfo-btn--sm" onClick={() => setUndoOpen(true)}>
-              <Icon name="refresh" size={13} />
-              Desfazer
-            </button>
-          </div>
-        )}
+        <RuleRunsHistory runs={runs} onRequestUndo={(run) => setUndoRun(run)} />
 
         <div className="sfo-rules-board">
           <div className="sfo-field sfo-rules-board__field">
@@ -989,7 +1061,7 @@ export function RulesSection({
               ? 'Modo sem Trello: as listas e etiquetas são de exemplo; aplicar regras fica indisponível.'
               : activeBoardId === UNASSIGNED_BOARD
                 ? 'Atribua um quadro a cada modelo para configurar listas e etiquetas. Use “Copiar regras” para levar automações para outro quadro.'
-                : 'As listas e etiquetas de cada regra são deste quadro. Use “Copiar regras” para levar automações para outro quadro.'}
+                : 'As listas, etiquetas e responsáveis de cada regra são deste quadro.'}
           </span>
           <button
             type="button"
@@ -999,6 +1071,15 @@ export function RulesSection({
           >
             <Icon name="plus" size={13} />
             Nova regra
+          </button>
+          <button
+            type="button"
+            className="sfo-btn sfo-btn--sm"
+            onClick={() => setRecipesOpen(true)}
+            disabled={loading}
+          >
+            <Icon name="checklist" size={13} />
+            Modelos prontos
           </button>
           <button
             type="button"
@@ -1092,7 +1173,7 @@ export function RulesSection({
         ) : visibleRules.length === 0 ? (
           <p className="sfo-hint">
             {rules.length === 0
-              ? 'Nenhuma regra configurada. Crie a primeira em “Nova regra”.'
+              ? 'Nenhuma regra configurada. Crie a primeira em “Nova regra” ou use “Modelos prontos”.'
               : boardRules.length === 0
                 ? 'Nenhuma regra neste quadro. Crie uma em “Nova regra” ou troque o quadro acima.'
                 : 'Nenhuma regra corresponde aos filtros. Ajuste a busca ou limpe os filtros acima.'}
@@ -1113,19 +1194,10 @@ export function RulesSection({
               const issue = ruleIssue(rule);
               const stat = stats[rule.id];
               const isDraft = draftRuleId === rule.id;
-              const includeIds = rule.trigger.labelIds ?? [];
-              const excludeIds = rule.trigger.excludeLabelIds ?? [];
-              const hasIncludeLabels = Array.isArray(rule.trigger.labelIds);
-              const hasExcludeLabels = Array.isArray(rule.trigger.excludeLabelIds);
-              const hasDueCondition = rule.trigger.dueState !== undefined;
-              const hasConditions = hasIncludeLabels || hasExcludeLabels || hasDueCondition;
-              const allLabels = boardLabels(rule.boardId);
-              const includeLabelOptions = allLabels.filter(
-                (label) => includeIds.includes(label.id) || !excludeIds.includes(label.id),
-              );
-              const excludeLabelOptions = allLabels.filter(
-                (label) => excludeIds.includes(label.id) || !includeIds.includes(label.id),
-              );
+              const hasMultiLists = Array.isArray(rule.trigger.listIds);
+              const isLabelTrigger =
+                rule.trigger.type === 'labelAdded' || rule.trigger.type === 'labelRemoved';
+
               return (
                 <article key={rule.id} className={`sfo-rule${rule.enabled ? ' sfo-rule--on' : ''}`}>
                   <header className="sfo-rule__head">
@@ -1239,13 +1311,19 @@ export function RulesSection({
                       className="sfo-select"
                       value={isDraft ? '' : rule.trigger.type}
                       onChange={(event) => {
+                        const nextType = event.target.value as RuleTriggerType;
                         setDraftRuleId(null);
-                        updateRule(rule.id, {
-                          trigger: {
-                            ...rule.trigger,
-                            type: event.target.value as RuleTriggerType,
-                            listId: undefined,
-                          },
+                        updateTrigger(rule.id, {
+                          type: nextType,
+                          listId: undefined,
+                          triggerLabelId:
+                            nextType === 'labelAdded' || nextType === 'labelRemoved'
+                              ? rule.trigger.triggerLabelId
+                              : undefined,
+                          dueWithinDays:
+                            nextType === 'dueSoon'
+                              ? (rule.trigger.dueWithinDays ?? DEFAULT_DUE_SOON_DAYS)
+                              : undefined,
                         });
                       }}
                       aria-label="Condição da regra"
@@ -1255,32 +1333,25 @@ export function RulesSection({
                           Escolha o gatilho
                         </option>
                       )}
-                      {(Object.keys(RULE_TRIGGER_LABELS) as RuleTriggerType[]).map((type) => (
+                      {TRIGGER_ORDER.map((type) => (
                         <option key={type} value={type}>
                           {RULE_TRIGGER_LABELS[type]}
                         </option>
                       ))}
                     </select>
 
-                    {!isDraft && rule.trigger.type !== 'enterAnyList' && (
+                    {!isDraft && rule.trigger.type !== 'enterAnyList' && !hasMultiLists && (
                       <select
                         className="sfo-select"
                         value={rule.trigger.listId ?? ''}
                         onChange={(event) =>
-                          updateRule(rule.id, {
-                            trigger: {
-                              ...rule.trigger,
-                              listId: event.target.value || undefined,
-                            },
-                          })
+                          updateTrigger(rule.id, { listId: event.target.value || undefined })
                         }
                         disabled={!rule.boardId}
                         aria-label="Lista da condição"
                       >
                         <option value="">
-                          {rule.trigger.type === 'enterList'
-                            ? 'Escolha a lista'
-                            : 'Qualquer lista'}
+                          {rule.trigger.type === 'enterList' ? 'Escolha a lista' : 'Qualquer lista'}
                         </option>
                         {boardLists(rule.boardId).map((list) => (
                           <option key={list.id} value={list.id}>
@@ -1289,282 +1360,118 @@ export function RulesSection({
                         ))}
                       </select>
                     )}
+
+                    {!isDraft && isLabelTrigger && (
+                      <select
+                        className="sfo-select"
+                        value={rule.trigger.triggerLabelId ?? ''}
+                        onChange={(event) =>
+                          updateTrigger(rule.id, {
+                            triggerLabelId: event.target.value || undefined,
+                          })
+                        }
+                        disabled={!rule.boardId}
+                        aria-label="Etiqueta do gatilho"
+                      >
+                        <option value="">Qualquer etiqueta</option>
+                        {boardLabels(rule.boardId).map((label) => (
+                          <option key={label.id} value={label.id}>
+                            {label.name || label.color || 'Etiqueta'}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {!isDraft && rule.trigger.type === 'dueSoon' && (
+                      <label className="sfo-rule__days">
+                        <span>em até</span>
+                        <input
+                          className="sfo-input"
+                          type="number"
+                          min={0}
+                          max={MAX_DUE_SOON_DAYS}
+                          step={1}
+                          value={rule.trigger.dueWithinDays ?? DEFAULT_DUE_SOON_DAYS}
+                          onChange={(event) =>
+                            updateTrigger(rule.id, {
+                              dueWithinDays: Number.isFinite(event.target.valueAsNumber)
+                                ? Math.max(0, Math.min(MAX_DUE_SOON_DAYS, Math.trunc(event.target.valueAsNumber)))
+                                : DEFAULT_DUE_SOON_DAYS,
+                            })
+                          }
+                          aria-label="Dias antes do vencimento"
+                        />
+                        <span>dia(s)</span>
+                      </label>
+                    )}
                   </div>
 
-                  {hasConditions && (
-                    <div className="sfo-rule__condition-list">
-                      {hasIncludeLabels && (
-                        <div className="sfo-rule__condition-card">
-                          <div className="sfo-rule__condition-head">
-                            <span className="sfo-rule__and">E</span>
-                            <strong>Com etiquetas</strong>
-                            <button
-                              type="button"
-                              className="sfo-icon-btn"
-                              onClick={() =>
-                                updateRule(rule.id, {
-                                  trigger: {
-                                    ...rule.trigger,
-                                    labelIds: undefined,
-                                    labelMode: undefined,
-                                  },
-                                })
-                              }
-                              aria-label="Remover condição com etiquetas"
-                              title="Remover condição"
-                            >
-                              <Icon name="close" size={12} />
-                            </button>
-                          </div>
-                          <LabelMultiSelect
-                            labels={includeLabelOptions}
-                            selectedIds={includeIds}
-                            onChange={(ids) => {
-                              const excludeNext = (rule.trigger.excludeLabelIds ?? []).filter(
-                                (id) => !ids.includes(id),
-                              );
-                              updateRule(rule.id, {
-                                trigger: {
-                                  ...rule.trigger,
-                                  labelIds: ids,
-                                  labelMode: ids.length > 1 ? (rule.trigger.labelMode ?? 'any') : undefined,
-                                  excludeLabelIds: hasExcludeLabels ? excludeNext : undefined,
-                                },
-                              });
-                            }}
-                            onCreate={
-                              rule.boardId
-                                ? (name, color) => createRuleLabel(rule.boardId, name, color)
-                                : undefined
-                            }
-                            disabled={!rule.boardId}
-                            placeholder="Escolha as etiquetas"
-                            ariaLabel={`Etiquetas exigidas na regra ${rule.name}`}
-                          />
-                          <div className="sfo-rule__label-mode">
-                            <span>O cartão precisa ter</span>
-                            <label>
-                              <input
-                                type="radio"
-                                name={`${rule.id}-label-mode`}
-                                checked={(rule.trigger.labelMode ?? 'any') === 'any'}
-                                onChange={() =>
-                                  updateRule(rule.id, {
-                                    trigger: { ...rule.trigger, labelMode: 'any' },
-                                  })
-                                }
-                              />
-                              qualquer uma destas
-                            </label>
-                            <label>
-                              <input
-                                type="radio"
-                                name={`${rule.id}-label-mode`}
-                                checked={rule.trigger.labelMode === 'all'}
-                                onChange={() =>
-                                  updateRule(rule.id, {
-                                    trigger: { ...rule.trigger, labelMode: 'all' },
-                                  })
-                                }
-                              />
-                              todas estas
-                            </label>
-                          </div>
-                        </div>
-                      )}
-
-                      {hasExcludeLabels && (
-                        <div className="sfo-rule__condition-card">
-                          <div className="sfo-rule__condition-head">
-                            <span className="sfo-rule__and">E</span>
-                            <strong>Sem etiquetas</strong>
-                            <button
-                              type="button"
-                              className="sfo-icon-btn"
-                              onClick={() =>
-                                updateRule(rule.id, {
-                                  trigger: { ...rule.trigger, excludeLabelIds: undefined },
-                                })
-                              }
-                              aria-label="Remover condição sem etiquetas"
-                              title="Remover condição"
-                            >
-                              <Icon name="close" size={12} />
-                            </button>
-                          </div>
-                          <LabelMultiSelect
-                            labels={excludeLabelOptions}
-                            selectedIds={excludeIds}
-                            onChange={(ids) => {
-                              const includeNext = (rule.trigger.labelIds ?? []).filter(
-                                (id) => !ids.includes(id),
-                              );
-                              updateRule(rule.id, {
-                                trigger: {
-                                  ...rule.trigger,
-                                  excludeLabelIds: ids,
-                                  labelIds: hasIncludeLabels ? includeNext : undefined,
-                                  labelMode:
-                                    hasIncludeLabels && includeNext.length > 1
-                                      ? (rule.trigger.labelMode ?? 'any')
-                                      : undefined,
-                                },
-                              });
-                            }}
-                            onCreate={
-                              rule.boardId
-                                ? (name, color) => createRuleLabel(rule.boardId, name, color)
-                                : undefined
-                            }
-                            disabled={!rule.boardId}
-                            placeholder="Escolha as etiquetas proibidas"
-                            ariaLabel={`Etiquetas proibidas na regra ${rule.name}`}
-                          />
-                          <p className="sfo-hint sfo-rule__condition-hint">
-                            O cartão não pode ter nenhuma destas etiquetas.
-                          </p>
-                        </div>
-                      )}
-
-                      {hasDueCondition && (
-                        <div className="sfo-rule__condition-card">
-                          <div className="sfo-rule__condition-head">
-                            <span className="sfo-rule__and">E</span>
-                            <strong>Prazo</strong>
-                            <button
-                              type="button"
-                              className="sfo-icon-btn"
-                              onClick={() =>
-                                updateRule(rule.id, {
-                                  trigger: { ...rule.trigger, dueState: undefined },
-                                })
-                              }
-                              aria-label="Remover condição de prazo"
-                              title="Remover condição"
-                            >
-                              <Icon name="close" size={12} />
-                            </button>
-                          </div>
-                          <select
-                            className="sfo-select"
-                            value={rule.trigger.dueState ?? 'any'}
-                            onChange={(event) =>
-                              updateRule(rule.id, {
-                                trigger: {
-                                  ...rule.trigger,
-                                  dueState: event.target.value as RuleDueState,
-                                },
-                              })
-                            }
-                            aria-label="Condição de prazo"
-                          >
-                            <option value="any">Escolha a condição de prazo</option>
-                            <option value="overdue">Atrasado</option>
-                            <option value="today">Vence hoje</option>
-                            <option value="none">Sem prazo</option>
-                            <option value="complete">Prazo concluído</option>
-                          </select>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  <details className="sfo-rule__add-condition">
-                    <summary>
-                      <span className="sfo-rule__and">E</span>
-                      <Icon name="plus" size={12} />
-                      Adicionar condição
-                    </summary>
-                    <div className="sfo-rule__condition-menu">
-                      {!hasIncludeLabels && (
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            updateRule(rule.id, {
-                              trigger: { ...rule.trigger, labelIds: [] },
-                            });
-                            event.currentTarget.closest('details')?.removeAttribute('open');
-                          }}
-                        >
-                          Com etiquetas
-                        </button>
-                      )}
-                      {!hasExcludeLabels && (
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            updateRule(rule.id, {
-                              trigger: { ...rule.trigger, excludeLabelIds: [] },
-                            });
-                            event.currentTarget.closest('details')?.removeAttribute('open');
-                          }}
-                        >
-                          Sem etiquetas
-                        </button>
-                      )}
-                      {!hasDueCondition && (
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            updateRule(rule.id, {
-                              trigger: { ...rule.trigger, dueState: 'any' },
-                            });
-                            event.currentTarget.closest('details')?.removeAttribute('open');
-                          }}
-                        >
-                          Prazo
-                        </button>
-                      )}
-                      {hasIncludeLabels && hasExcludeLabels && hasDueCondition && (
-                        <span className="sfo-hint">Todas as condições disponíveis já foram adicionadas.</span>
-                      )}
-                    </div>
-                  </details>
+                  <RuleConditionsEditor
+                    rule={rule}
+                    lists={boardLists(rule.boardId)}
+                    labels={boardLabels(rule.boardId)}
+                    members={boardMembers(rule.boardId)}
+                    onUpdateTrigger={(patch, debounced) => updateTrigger(rule.id, patch, debounced)}
+                    onCreateLabel={
+                      rule.boardId
+                        ? (name, color) => createRuleLabel(rule.boardId, name, color)
+                        : undefined
+                    }
+                  />
 
                   {rule.trigger.type === 'seiUpdated' && (
                     <p className="sfo-hint" style={{ margin: 0 }}>
-                      Dispara quando a lista do SEI indicar novidade no processo vinculado. Roda uma vez por
-                      novidade, em todos os cartões do processo que estejam neste quadro. Se a novidade for
-                      detectada depois (por exemplo, com a extensão fechada), a regra roda na próxima leitura
-                      da lista.
+                      Dispara uma vez por ciclo de novidade do processo no SEI (idempotente), em todos os
+                      cartões vinculados neste quadro.
+                    </p>
+                  )}
+
+                  {(rule.trigger.type === 'dueSoon' || rule.trigger.type === 'overdue') && (
+                    <p className="sfo-hint" style={{ margin: 0 }}>
+                      Verificado automaticamente a cada 15 minutos pelo alarme da extensão. Dispara uma única
+                      vez por data de vencimento de cada cartão.
                     </p>
                   )}
 
                   {rule.trigger.type === 'created' && (
                     <p className="sfo-hint" style={{ margin: 0 }}>
-                      Dispara quando o cartão é criado pela extensão (pelo SEI ou pelo painel). Não vale para
-                      cartões criados fora da extensão.
+                      Dispara quando o cartão é criado pela extensão (pelo SEI ou pelo painel).
                     </p>
                   )}
-
-                  <p className="sfo-hint" style={{ margin: 0 }}>
-                    As regras são avaliadas quando o painel, o quadro ou a lista do SEI é atualizado. Mudanças
-                    feitas no site/app do Trello são detectadas na próxima atualização.
-                  </p>
 
                   <div className="sfo-rule__actions">
                     <span className="sfo-rule__label">Então</span>
                     <div className="sfo-rule__action-list">
-                      {rule.actions.map((action, index) => (
-                        <div key={`${rule.id}-action-${index}`} className="sfo-rule__action">
+                      {rule.actions.map((action, actionIndex) => (
+                        <div key={`${rule.id}-action-${actionIndex}`} className="sfo-rule__action">
                           <select
                             className="sfo-select"
                             value={action.type}
-                            onChange={(event) =>
-                              updateAction(rule.id, index, {
-                                type: event.target.value as RuleActionType,
+                            onChange={(event) => {
+                              const nextType = event.target.value as RuleActionType;
+                              updateAction(rule.id, actionIndex, {
+                                type: nextType,
                                 listId: undefined,
                                 labelId: undefined,
                                 labelName: undefined,
+                                targetBoardId:
+                                  nextType === 'createFollowUpCard' ? rule.boardId : undefined,
+                                targetListId: undefined,
+                                cloneCard: undefined,
+                                keepSeiLinks: undefined,
+                                memberId: undefined,
+                                memberName: undefined,
                                 days: undefined,
+                                businessDays: undefined,
+                                time: undefined,
                                 fromCurrent: undefined,
                                 onlyIfEmpty: undefined,
                                 text: undefined,
                                 mode: undefined,
                                 templateId: undefined,
                                 templateName: undefined,
-                              })
-                            }
+                              });
+                            }}
                             aria-label="Ação da regra"
                           >
                             {(Object.keys(RULE_ACTION_LABELS) as RuleActionType[]).map((type) => (
@@ -1574,225 +1481,29 @@ export function RulesSection({
                             ))}
                           </select>
 
-                          {action.type === 'moveToList' && (
-                            <select
-                              className="sfo-select"
-                              value={action.listId ?? ''}
-                              onChange={(event) =>
-                                updateAction(rule.id, index, {
-                                  listId: event.target.value || undefined,
-                                })
-                              }
-                              disabled={!rule.boardId}
-                              aria-label="Lista de destino"
-                            >
-                              <option value="">Escolha a lista</option>
-                              {boardLists(rule.boardId).map((list) => (
-                                <option key={list.id} value={list.id}>
-                                  {list.name}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-
-                          {(action.type === 'addLabel' || action.type === 'removeLabel') && (
-                            <LabelMultiSelect
-                              labels={boardLabels(rule.boardId)}
-                              selectedIds={action.labelId ? [action.labelId] : []}
-                              onChange={(ids) => {
-                                const labelId = ids[0] ?? '';
-                                const label = boardLabels(rule.boardId).find(
-                                  (item) => item.id === labelId,
-                                );
-                                updateAction(rule.id, index, {
-                                  labelId: labelId || undefined,
-                                  labelName: label?.name ?? '',
-                                });
-                              }}
-                              onCreate={
-                                rule.boardId
-                                  ? (name, color) => createRuleLabel(rule.boardId, name, color)
-                                  : undefined
-                              }
-                              disabled={!rule.boardId}
-                              multiple={false}
-                              placeholder="Escolha a etiqueta"
-                              ariaLabel="Etiqueta da ação"
-                            />
-                          )}
-
-                          {(action.type === 'setStartDate' || action.type === 'setDueDate') && (
-                            <div className="sfo-rule__date-options">
-                              <label className="sfo-rule__days">
-                                <span>em</span>
-                                <input
-                                  className="sfo-input"
-                                  type="number"
-                                  min={-MAX_DATE_OFFSET_DAYS}
-                                  max={MAX_DATE_OFFSET_DAYS}
-                                  step={1}
-                                  value={action.days ?? 0}
-                                  onChange={(event) =>
-                                    updateAction(rule.id, index, {
-                                      days: Number.isFinite(event.target.valueAsNumber)
-                                        ? Math.trunc(event.target.valueAsNumber)
-                                        : 0,
-                                    })
-                                  }
-                                  aria-label="Dias em relação à base"
-                                />
-                                <span>{action.days === 1 || action.days === -1 ? 'dia' : 'dias'}</span>
-                              </label>
-                              <select
-                                className="sfo-select"
-                                value={action.fromCurrent ? 'current' : 'trigger'}
-                                onChange={(event) =>
-                                  updateAction(rule.id, index, {
-                                    fromCurrent: event.target.value === 'current',
-                                  })
-                                }
-                                aria-label="Base do cálculo da data"
-                              >
-                                <option value="trigger">a partir do disparo</option>
-                                <option value="current">a partir da data atual</option>
-                              </select>
-                              <label className="sfo-checkbox">
-                                <input
-                                  type="checkbox"
-                                  checked={action.onlyIfEmpty === true}
-                                  onChange={(event) =>
-                                    updateAction(rule.id, index, {
-                                      onlyIfEmpty: event.target.checked,
-                                    })
-                                  }
-                                />
-                                só se estiver vazio
-                              </label>
-                            </div>
-                          )}
-
-                          {action.type === 'addComment' && (
-                            <textarea
-                              className="sfo-input sfo-rule__comment"
-                              value={action.text ?? ''}
-                              onChange={(event) =>
-                                updateAction(rule.id, index, { text: event.target.value }, true)
-                              }
-                              rows={2}
-                              maxLength={4000}
-                              placeholder="Ex.: Cartão movido em {data}. Processo {processo}."
-                              aria-label="Texto do comentário"
-                            />
-                          )}
-
-                          {action.type === 'setDescription' && (
-                            <div className="sfo-rule__text-action">
-                              <select
-                                className="sfo-select"
-                                value={action.mode ?? 'append'}
-                                onChange={(event) =>
-                                  updateAction(rule.id, index, {
-                                    mode: event.target.value as RuleAction['mode'],
-                                  })
-                                }
-                                aria-label="Como aplicar a descrição"
-                              >
-                                <option value="append">Adicionar abaixo do texto atual</option>
-                                <option value="prepend">Adicionar acima do texto atual</option>
-                                <option value="replace">Substituir a descrição</option>
-                              </select>
-                              <div className="sfo-rule__editor">
-                                <DescriptionEditor
-                                  value={action.text ?? ''}
-                                  onChange={(text) => updateAction(rule.id, index, { text }, true)}
-                                  ariaLabel="Texto da descrição aplicado pela regra"
-                                  placeholder="Texto que será aplicado na descrição. Aceita {processo}, {data}, {hora}, {lista}, {quadro} e {regra}."
-                                />
-                              </div>
-                              {action.mode === 'replace' && (
-                                <p className="sfo-hint">
-                                  A descrição atual do cartão será apagada e substituída por este texto.
-                                </p>
-                              )}
-                            </div>
-                          )}
-
-                          {action.type === 'setCardName' && (
-                            <div className="sfo-rule__text-action">
-                              <select
-                                className="sfo-select"
-                                value={action.mode ?? 'append'}
-                                onChange={(event) =>
-                                  updateAction(rule.id, index, {
-                                    mode: event.target.value as RuleAction['mode'],
-                                  })
-                                }
-                                aria-label="Como aplicar o nome"
-                              >
-                                <option value="prepend">Adicionar antes do nome</option>
-                                <option value="append">Adicionar depois do nome</option>
-                                <option value="replace">Substituir o nome</option>
-                              </select>
-                              <input
-                                className="sfo-input"
-                                value={action.text ?? ''}
-                                onChange={(event) =>
-                                  updateAction(rule.id, index, { text: event.target.value }, true)
-                                }
-                                maxLength={1000}
-                                placeholder="Ex.: [URGENTE] ou {processo} — {cartao}"
-                                aria-label="Texto do nome aplicado pela regra"
-                              />
-                            </div>
-                          )}
-
-                          {action.type === 'applyChecklist' && (() => {
-                            const resolvedTemplate =
-                              checklistTemplates.find((template) => template.id === action.templateId) ??
-                              (action.templateName
-                                ? checklistTemplates.find(
-                                    (template) =>
-                                      template.name.trim().toLocaleLowerCase('pt-BR') ===
-                                      action.templateName?.trim().toLocaleLowerCase('pt-BR'),
-                                  )
-                                : undefined);
-                            return (
-                              <>
-                                <select
-                                  className="sfo-select"
-                                  value={resolvedTemplate?.id ?? ''}
-                                  onChange={(event) => {
-                                    const template = checklistTemplates.find(
-                                      (item) => item.id === event.target.value,
-                                    );
-                                    updateAction(rule.id, index, {
-                                      templateId: event.target.value || undefined,
-                                      templateName: template?.name,
-                                    });
-                                  }}
-                                  aria-label="Modelo de checklist"
-                                >
-                                  <option value="">Escolha o modelo</option>
-                                  {checklistTemplates.map((template) => (
-                                    <option key={template.id} value={template.id}>
-                                      {template.name} ({template.items.length})
-                                    </option>
-                                  ))}
-                                </select>
-                                {(action.templateId || action.templateName) && !resolvedTemplate && (
-                                  <span className="sfo-hint sfo-hint--warning">
-                                    O modelo {action.templateName ? `“${action.templateName}” ` : ''}
-                                    não está neste navegador. Sincronize ou escolha outro.
-                                  </span>
-                                )}
-                              </>
-                            );
-                          })()}
+                          <RuleActionOptions
+                            rule={rule}
+                            action={action}
+                            boards={boards}
+                            listsByBoard={lists}
+                            labels={boardLabels(rule.boardId)}
+                            members={boardMembers(rule.boardId)}
+                            checklistTemplates={checklistTemplates}
+                            onUpdate={(patch, debounced) =>
+                              updateAction(rule.id, actionIndex, patch, debounced)
+                            }
+                            onEnsureBoardLists={ensureBoardLists}
+                            onCreateLabel={
+                              rule.boardId
+                                ? (name, color) => createRuleLabel(rule.boardId, name, color)
+                                : undefined
+                            }
+                          />
 
                           <button
                             type="button"
                             className="sfo-icon-btn sfo-icon-btn--danger"
-                            onClick={() => removeAction(rule.id, index)}
+                            onClick={() => removeAction(rule.id, actionIndex)}
                             title="Remover ação"
                             aria-label="Remover ação"
                             disabled={rule.actions.length <= 1}
@@ -1809,12 +1520,22 @@ export function RulesSection({
                         <button
                           type="button"
                           className="sfo-btn sfo-btn--sm"
+                          onClick={() => setTestingRule(rule)}
+                          disabled={!rule.boardId || demoMode}
+                          title="Simular esta regra em um cartão sem alterar o Trello"
+                        >
+                          <Icon name="search" size={13} />
+                          Testar
+                        </button>
+                        <button
+                          type="button"
+                          className="sfo-btn sfo-btn--sm"
                           onClick={() => void applyNow(rule)}
                           disabled={busyRule === rule.id || Boolean(issue) || demoMode}
                           title={
                             demoMode
                               ? 'Indisponível no modo sem Trello'
-                              : 'Aplicar esta regra apenas nos cartões que já estão na condição do gatilho'
+                              : 'Ver prévia e aplicar esta regra nos cartões que já estão na condição'
                           }
                         >
                           {busyRule === rule.id ? <Spinner /> : <Icon name="refresh" size={13} />}
@@ -1822,7 +1543,7 @@ export function RulesSection({
                         </button>
                       </div>
                       <p className="sfo-hint" style={{ margin: 0 }}>
-                        Comentários, descrição e nome aceitam {RULE_COMMENT_PLACEHOLDERS.join(', ')}.
+                        Variáveis aceitas: {RULE_COMMENT_PLACEHOLDERS.join(', ')}.
                       </p>
                       {rule.actions.some((action) => action.type === 'applyChecklist') &&
                         checklistTemplates.length === 0 && (
@@ -1923,26 +1644,42 @@ export function RulesSection({
         />
       </SectionCard>
 
+      {recipesOpen && (
+        <RuleRecipesModal
+          boardName={activeBoardName}
+          onSelect={useRecipe}
+          onClose={() => setRecipesOpen(false)}
+        />
+      )}
+
+      {testingRule && (
+        <RuleTesterModal rule={testingRule} onClose={() => setTestingRule(null)} />
+      )}
+
       {confirmApply && (
-        <ConfirmDialog
-          title="Aplicar regra agora"
-          message={`${triggerSummary(confirmApply.rule)}. Serão alterados ${confirmApply.matching} de ${confirmApply.total} cartões; os que já estão com a regra aplicada ficam de fora. As mudanças vão direto para o Trello e podem ser desfeitas depois.`}
-          confirmLabel={`Aplicar em ${confirmApply.matching}`}
+        <RuleApplyPreviewModal
+          rule={confirmApply.rule}
+          summary={triggerSummary(confirmApply.rule)}
+          matching={confirmApply.matching}
+          total={confirmApply.total}
+          items={confirmApply.items}
           busy={applying}
           onConfirm={() => void confirmApplyNow()}
           onClose={() => setConfirmApply(null)}
         />
       )}
-      {undoOpen && lastRun && (
+
+      {undoRun && (
         <ConfirmDialog
-          title="Desfazer aplicação"
-          message={`Serão revertidas ${ruleRunChangeCount(lastRun)} alterações feitas em ${ruleRunCardCount(lastRun)} cartões pela regra "${lastRun.ruleName}". Cartões que mudaram de lista depois disso são mantidos como estão.`}
+          title="Desfazer execução"
+          message={`Serão revertidas ${ruleRunChangeCount(undoRun)} alterações feitas em ${ruleRunCardCount(undoRun)} cartões pela execução "${undoRun.ruleName}". Alterações posteriores feitas manualmente são preservadas.`}
           confirmLabel="Desfazer"
           busy={undoing}
-          onConfirm={() => void undoLastRun()}
-          onClose={() => setUndoOpen(false)}
+          onConfirm={() => void confirmUndoRun()}
+          onClose={() => setUndoRun(null)}
         />
       )}
+
       {exportOpen && (
         <Modal
           title="Exportar regras"
@@ -1975,6 +1712,7 @@ export function RulesSection({
           </p>
         </Modal>
       )}
+
       {importOpen && (
         <Modal
           title="Importar regras"
@@ -2053,6 +1791,7 @@ export function RulesSection({
           </p>
         </Modal>
       )}
+
       {copyOpen && (
         <Modal
           title="Copiar regras entre quadros"
@@ -2116,6 +1855,7 @@ export function RulesSection({
           </p>
         </Modal>
       )}
+
       {pendingReplace && (
         <ConfirmDialog
           title="Substituir todas as regras"

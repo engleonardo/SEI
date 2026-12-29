@@ -157,4 +157,20 @@ describe('catálogo de processos do SEI', () => {
     expect(merged[PROCESS]).toBe(300);
     expect(merged[OTHER]).toBe(200);
   });
+
+  it('persiste responsável e marcadores do SEI sem duplicatas', async () => {
+    const first = await upsertProcessRecords([
+      {
+        number: PROCESS,
+        assignee: 'maria.silva',
+        markers: ['Prioritário', 'prioritário', 'Licitação'],
+      },
+    ]);
+    expect(first.updated).toBe(1);
+    const catalog = await getProcessCatalog();
+    expect(catalog[PROCESS]).toMatchObject({
+      assignee: 'maria.silva',
+      markers: ['Prioritário', 'Licitação'],
+    });
+  });
 });
