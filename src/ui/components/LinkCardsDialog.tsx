@@ -28,7 +28,7 @@ export function LinkCardsDialog({ processNumber, onClose, onLinked }: LinkCardsD
 
   useEffect(() => {
     let active = true;
-    Promise.all([callRpc('settings:get', undefined), callRpc('trello:boards', { fresh: true })])
+    Promise.all([callRpc('settings:get', undefined), callRpc('trello:boards', { fresh: false })])
       .then(([nextSettings, nextBoards]) => {
         if (!active) return;
         setBoards(nextBoards);
@@ -50,15 +50,24 @@ export function LinkCardsDialog({ processNumber, onClose, onLinked }: LinkCardsD
   useEffect(() => {
     if (!boardId) return;
     let active = true;
+    let hasCached = false;
     setLoading(true);
     setError(null);
     setSelected(new Set());
+    callRpc('trello:board-cards-cache', { boardId })
+      .then((cached) => {
+        if (!active || !cached) return;
+        hasCached = true;
+        setCards(cached);
+        setLoading(false);
+      })
+      .catch(() => undefined);
     callRpc('trello:board-cards', { boardId, fresh: true })
       .then((value) => {
         if (active) setCards(value);
       })
       .catch((cause) => {
-        if (active) setError(errorMessage(cause));
+        if (active && !hasCached) setError(errorMessage(cause));
       })
       .finally(() => {
         if (active) setLoading(false);

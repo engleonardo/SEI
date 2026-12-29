@@ -1766,6 +1766,149 @@ describe('TrelloRepository', () => {
     expect(cacheDeleteByPrefix).toHaveBeenCalledTimes(1);
     expect(cacheDeleteByPrefix).toHaveBeenCalledWith('search:');
   });
+
+  it('busca quadro, listas, etiquetas e cartões em uma única chamada combinada', async () => {
+    const client = fakeClient();
+    vi.mocked(cacheSet).mockClear();
+    vi.mocked(client.get).mockResolvedValueOnce({
+      id: 'board-1',
+      name: 'Contratos',
+      dateLastActivity: '2026-12-28T10:00:00.000Z',
+      lists: [{ id: 'list-1', name: 'Em análise', pos: 1 }],
+      labels: [{ id: 'lbl-1', name: 'Urgente', color: 'red' }],
+      cards: [
+        rawCard({
+          id: 'card-b1',
+          desc: `SEI ${PROCESS}`,
+          labels: [{ id: 'lbl-1', name: '', color: null }],
+        }),
+      ],
+    } as never);
+
+    const repo = repository(client);
+    const cards = await repo.getBoardCards('board-1', true, true, false);
+
+    expect(client.get).toHaveBeenCalledTimes(1);
+    expect(client.get).toHaveBeenCalledWith(
+      '/boards/board-1',
+      expect.objectContaining({ lists: 'open', labels: 'all', cards: 'open' }),
+    );
+    expect(cards[0]?.labels[0]).toMatchObject({ id: 'lbl-1', name: 'Urgente', color: 'red' });
+    expect(cacheSet).toHaveBeenCalledWith('lists:board-1', [{ id: 'list-1', name: 'Em análise', pos: 1 }]);
+    expect(cacheSet).toHaveBeenCalledWith('labels:board-1', [{ id: 'lbl-1', name: 'Urgente', color: 'red' }]);
+    expect(cacheSet).toHaveBeenCalledWith(
+      'boardmeta:board-1',
+      expect.objectContaining({ dateLastActivity: '2026-12-28T10:00:00.000Z' }),
+    );
+    expect(cacheSet).toHaveBeenCalledWith('boardcards:board-1', cards);
+  });
+
+  it('usa probe dateLastActivity para evitar baixar o quadro quando não houve alteração', async () => {
+    const cachedCards = [
+      { ...toCard(rawCard({ id: 'card-cached', desc: `SEI ${PROCESS}` })), board: { id: 'board-1', name: 'Q' } },
+    ];
+    vi.mocked(cacheGet).mockImplementation(async (key: string) => {
+      if (key === 'boardcards:board-1') return cachedCards as never;
+      if (key === 'boardmeta:board-1') {
+        return { dateLastActivity: '2026-12-28T10:00:00.000Z', fullSyncAt: Date.now() } as never;
+      }
+      if (key === 'lists:board-1') return [{ id: 'list-1', name: 'Lista', pos: 1 }] as never;
+      if (key === 'labels:board-1') return [] as never;
+      return null as never;
+    });
+    const client = fakeClient();
+    vi.mocked(client.get).mockResolvedValue({
+      id: 'board-1',
+      name: 'Q',
+      dateLastActivity: '2026-12-28T10:00:00.000Z',
+    } as never);
+
+    const repo = repository(client);
+    const same = await repo.getBoardCards('board-1', true);
+    expect(same).toEqual(cachedCards);
+    expect(client.get).toHaveBeenCalledTimes(1);
+    expect(client.get).toHaveBeenCalledWith('/boards/board-1', { fields: 'id,name,dateLastActivity' });
+
+    // Quando dateLastActivity muda ou forceFull=true, busca o bundle completo.
+    vi.mocked(client.get)
+      .mockResolvedValueOnce({ id: 'board-1', name: 'Q', dateLastActivity: '2026-12-28T12:00:00.000Z' } as never)
+      .mockResolvedValueOnce({
+        id: 'board-1',
+        name: 'Q',
+        dateLastActivity: '2026-12-28T12:00:00.000Z',
+        lists: [{ id: 'list-1', name: 'Lista', pos: 1 }],
+        labels: [],
+        cards: [rawCard({ id: 'card-new', desc: `SEI ${PROCESS}` })],
+      } as never);
+
+    const updated = await repo.getBoardCards('board-1', true, true, false);
+    expect(updated[0]?.id).toBe('card-new');
+    expect(client.get).toHaveBeenCalledTimes(3);
+
+    vi.mocked(client.get).mockClear();
+    vi.mocked(client.get).mockResolvedValueOnce({
+      id: 'board-1',
+      name: 'Q',
+      dateLastActivity: '2026-12-28T12:00:00.000Z',
+      lists: [{ id: 'list-1', name: 'Lista', pos: 1 }],
+      labels: [],
+      cards: [rawCard({ id: 'card-forced', desc: `SEI ${PROCESS}` })],
+    } as never);
+    const forced = await repo.getBoardCards('board-1', true, true, false, true);
+    expect(forced[0]?.id).toBe('card-forced');
+    expect(client.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('usa batchGet para completar etiquetas de múltiplos quadros fora do cache', async () => {
+    vi.mocked(cacheGet).mockResolvedValue(null as never);
+    const client = fakeClient() as TrelloClient & { batchGet: ReturnType<typeof vi.fn> };
+    client.batchGet = vi.fn().mockResolvedValue([
+      { ok: true, status: 200, data: [{ id: 'l1', name: 'Alta', color: 'red' }] },
+      { ok: true, status: 200, data: [{ id: 'l2', name: 'Baixa', color: 'green' }] },
+    ]);
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/search') {
+        return {
+          cards: [
+            rawCard({ id: 'c1', idBoard: 'b1', labels: [{ id: 'l1', name: '', color: null }] }),
+            rawCard({ id: 'c2', idBoard: 'b2', labels: [{ id: 'l2', name: '', color: null }] }),
+          ],
+        } as never;
+      }
+      return [] as never;
+    });
+
+    const repo = repository(client);
+    const result = await repo.searchCardsByName('teste');
+    expect(result).toHaveLength(2);
+    // Verifica diretamente através de getCard / getAllLinkedCards com applyBoardLabels
+    vi.mocked(client.get).mockResolvedValueOnce({
+      cards: [
+        rawCard({ id: 'c1', idBoard: 'b1', desc: `SEI ${PROCESS}`, labels: [{ id: 'l1', name: '', color: null }] }),
+        rawCard({ id: 'c2', idBoard: 'b2', desc: `SEI ${OTHER}`, labels: [{ id: 'l2', name: '', color: null }] }),
+      ],
+    } as never);
+    const linked = await repo.getAllLinkedCards(false);
+    expect(client.batchGet).toHaveBeenCalledTimes(1);
+    expect(linked[0]?.labels[0]).toMatchObject({ name: 'Alta', color: 'red' });
+    expect(linked[1]?.labels[0]).toMatchObject({ name: 'Baixa', color: 'green' });
+  });
+
+  it('retorna cache de quadro e vinculados sem consultar o Trello', async () => {
+    const client = fakeClient();
+    const cachedBoard = [{ id: 'card-b' }] as never;
+    const cachedLinked = [{ id: 'card-l' }] as never;
+    vi.mocked(cacheGet).mockImplementation(async (key: string) => {
+      if (key === 'boardcards:board-1') return cachedBoard;
+      if (key === 'all-linked') return cachedLinked;
+      return null as never;
+    });
+
+    const repo = repository(client);
+    expect(await repo.getCachedBoardCards('board-1')).toBe(cachedBoard);
+    expect(await repo.getCachedAllLinkedCards()).toBe(cachedLinked);
+    expect(client.get).not.toHaveBeenCalled();
+  });
 });
 
 describe('normalização de cartão', () => {

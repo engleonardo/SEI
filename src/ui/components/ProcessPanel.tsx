@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TrelloCard, TrelloLabel } from '../../core/domain/types';
 import { callRpc, errorCode, errorMessage } from '../../core/messaging/client';
 import { openOptionsPage } from '../../core/messaging/actions';
@@ -6,6 +6,8 @@ import { watchSyncChanges } from '../../core/storage/sync-tick';
 import { Icon } from '../icons';
 import { labelColorHex, labelTextColor } from '../utils';
 import { CardStack } from '../components/CardStack';
+
+const FOCUS_COOLDOWN_MS = 15_000;
 
 function mergeCards(current: TrelloCard[], incoming: TrelloCard[]): TrelloCard[] {
   const map = new Map(current.map((card) => [card.id, card]));
@@ -23,6 +25,7 @@ export function ProcessPanel({
   const [error, setError] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [labelFilter, setLabelFilter] = useState<string[]>([]);
+  const lastLoadedAt = useRef(0);
 
   const refresh = useCallback(
     async (showSpinner: boolean) => {
@@ -35,6 +38,7 @@ export function ProcessPanel({
         setCards(value);
         setError(null);
         setNeedsSetup(false);
+        lastLoadedAt.current = Date.now();
       } catch (cause) {
         setError(errorMessage(cause));
         setNeedsSetup(errorCode(cause) === 'not_configured');
@@ -67,25 +71,37 @@ export function ProcessPanel({
     void load();
   }, [load]);
 
-  // Atualiza quando o dashboard altera algo e ao voltar para a aba do SEI.
+  // Atualiza quando o dashboard altera algo e ao voltar para a aba do SEI (com cooldown).
   useEffect(() => {
-    let timer: number | null = null;
-    const reload = () => {
+    let syncTimer: number | null = null;
+    let focusTimer: number | null = null;
+    const reloadFromSync = () => {
       if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
-      if (timer) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
+      if (syncTimer) window.clearTimeout(syncTimer);
+      syncTimer = window.setTimeout(() => {
+        syncTimer = null;
+        void load();
+      }, 300);
+    };
+    const reloadFromFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      if (Date.now() - lastLoadedAt.current < FOCUS_COOLDOWN_MS) return;
+      if (focusTimer) window.clearTimeout(focusTimer);
+      focusTimer = window.setTimeout(() => {
+        focusTimer = null;
+        if (Date.now() - lastLoadedAt.current < FOCUS_COOLDOWN_MS) return;
         void load();
       }, 400);
     };
-    const unwatch = watchSyncChanges(reload);
-    window.addEventListener('focus', reload);
-    document.addEventListener('visibilitychange', reload);
+    const unwatch = watchSyncChanges(reloadFromSync);
+    window.addEventListener('focus', reloadFromFocus);
+    document.addEventListener('visibilitychange', reloadFromFocus);
     return () => {
       unwatch();
-      window.removeEventListener('focus', reload);
-      document.removeEventListener('visibilitychange', reload);
-      if (timer) window.clearTimeout(timer);
+      window.removeEventListener('focus', reloadFromFocus);
+      document.removeEventListener('visibilitychange', reloadFromFocus);
+      if (syncTimer) window.clearTimeout(syncTimer);
+      if (focusTimer) window.clearTimeout(focusTimer);
     };
   }, [load]);
 

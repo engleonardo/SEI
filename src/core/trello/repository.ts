@@ -75,11 +75,26 @@ import { toCard, toCards } from './normalize';
 
 const CARD_FIELDS =
   'id,name,desc,shortUrl,start,due,dueComplete,idBoard,idList,idChecklists,labels,dateLastActivity,badges';
-const BOARD_FIELDS = 'id,name';
+const BOARD_FIELDS = 'id,name,dateLastActivity';
 const LIST_FIELDS = 'id,name,pos';
 const LABEL_FIELDS = 'id,name,color';
 const ATTACHMENT_FIELDS = 'id,name,url,bytes,date,mimeType,isUpload';
 const MAX_CARDS = 1000;
+const FULL_SYNC_MAX_AGE_MS = 5 * 60_000;
+
+interface BoardMetaCache {
+  dateLastActivity: string | null;
+  fullSyncAt: number;
+}
+
+interface BoardBundleApi {
+  id?: string;
+  name?: string;
+  dateLastActivity?: string | null;
+  lists?: TrelloList[];
+  labels?: TrelloLabel[];
+  cards?: TrelloCardApi[];
+}
 
 function mergeById<T extends { id: string }>(...groups: T[][]): T[] {
   const map = new Map<string, T>();
@@ -179,6 +194,7 @@ export class TrelloRepository {
     await Promise.all([
       cacheDelete('boards'),
       cacheDelete(`boardcards:${boardId}`),
+      cacheDelete(`boardmeta:${boardId}`),
       cacheDelete('all-linked'),
     ]);
     return board;
@@ -192,6 +208,7 @@ export class TrelloRepository {
     await Promise.all([
       cacheDelete(`lists:${boardId}`),
       cacheDelete(`boardcards:${boardId}`),
+      cacheDelete(`boardmeta:${boardId}`),
     ]);
     return list;
   }
@@ -203,6 +220,7 @@ export class TrelloRepository {
     await Promise.all([
       cacheDelete(`lists:${boardId}`),
       cacheDelete(`boardcards:${boardId}`),
+      cacheDelete(`boardmeta:${boardId}`),
       cacheDelete('all-linked'),
     ]);
     return list;
@@ -239,7 +257,7 @@ export class TrelloRepository {
       name: string;
       pos?: number;
     }>(`/lists/${listId}`, { pos });
-    await cacheDeleteByPrefixes(['lists:', 'boardcards:']);
+    await cacheDeleteByPrefixes(['lists:', 'boardcards:', 'boardmeta:']);
     return {
       id: response?.id ?? listId,
       name: response?.name ?? '',
@@ -247,13 +265,93 @@ export class TrelloRepository {
     };
   }
 
+  private mergeLabelsFromMap(cards: TrelloCard[], labelsByBoard: Map<string, TrelloLabel[]>): TrelloCard[] {
+    if (labelsByBoard.size === 0) return cards;
+    return cards.map((card) => {
+      const boardLabels = labelsByBoard.get(card.idBoard);
+      if (!boardLabels || boardLabels.length === 0) return card;
+      const byId = new Map(boardLabels.map((label) => [label.id, label]));
+      let changed = false;
+      const labels = card.labels.map((label) => {
+        const source = byId.get(label.id);
+        if (!source) return label;
+        const color = source.color ?? label.color;
+        const name = label.name || source.name;
+        const idBoard = label.idBoard ?? source.idBoard;
+        if (color !== label.color || name !== label.name || idBoard !== label.idBoard) {
+          changed = true;
+          return { ...label, color, name, idBoard };
+        }
+        return label;
+      });
+      return changed ? { ...card, labels } : card;
+    });
+  }
+
+  /**
+   * Busca quadro + listas + etiquetas + cartões em uma única requisição HTTP.
+   * Retorna `null` apenas se o retorno não tiver formato de bundle (ex.: mock legado).
+   */
+  private async fetchBoardBundle(
+    boardId: string,
+  ): Promise<{ cards: TrelloCard[]; dateLastActivity: string | null } | null> {
+    const bundle = await this.client.get<BoardBundleApi>(`/boards/${boardId}`, {
+      fields: BOARD_FIELDS,
+      lists: 'open',
+      list_fields: LIST_FIELDS,
+      labels: 'all',
+      label_fields: LABEL_FIELDS,
+      cards: 'open',
+      card_fields: CARD_FIELDS,
+    });
+    if (!bundle || typeof bundle !== 'object' || !Array.isArray(bundle.cards) || !Array.isArray(bundle.lists)) {
+      return null;
+    }
+
+    const lists = bundle.lists
+      .filter((list) => Boolean(list?.id && list?.name))
+      .sort((a, b) => (a.pos ?? 0) - (b.pos ?? 0));
+    const labels = (Array.isArray(bundle.labels) ? bundle.labels : []).filter((label) => Boolean(label?.id));
+    const board: TrelloBoard = {
+      id: bundle.id || boardId,
+      name: bundle.name ?? '',
+      dateLastActivity: bundle.dateLastActivity ?? null,
+    };
+
+    const meta: BoardMetaCache = {
+      dateLastActivity: bundle.dateLastActivity ?? null,
+      fullSyncAt: Date.now(),
+    };
+    await Promise.all([
+      cacheSet(`lists:${boardId}`, lists),
+      cacheSet(`labels:${boardId}`, labels),
+      cacheSet(`boardmeta:${boardId}`, meta),
+    ]);
+
+    const cards = toCards(asCardList(bundle.cards), board, lists);
+    const merged = labels.length > 0 ? this.mergeLabelsFromMap(cards, new Map([[boardId, labels]])) : cards;
+    return { cards: merged, dateLastActivity: meta.dateLastActivity };
+  }
+
+  async getCachedBoardCards(boardId: string): Promise<TrelloCard[] | null> {
+    return cacheGet<TrelloCard[]>(`boardcards:${boardId}`, Number.POSITIVE_INFINITY);
+  }
+
+  async getCachedAllLinkedCards(): Promise<TrelloCard[] | null> {
+    return cacheGet<TrelloCard[]>('all-linked', Number.POSITIVE_INFINITY);
+  }
+
   async getBoardCards(
     boardId: string,
     fresh = false,
     strict = false,
     applyRules = true,
+    forceFull = false,
   ): Promise<TrelloCard[]> {
     const load = async () => {
+      const bundled = await this.fetchBoardBundle(boardId);
+      if (bundled !== null) return bundled.cards;
+
       const [board, lists, raw] = await Promise.all([
         this.getBoards().then((boards) => boards.find((item) => item.id === boardId) ?? null),
         this.getLists(boardId, fresh, strict),
@@ -268,6 +366,30 @@ export class TrelloRepository {
     if (fresh) {
       return this.runFresh(async () => {
         try {
+          if (!forceFull) {
+            const [cachedCards, cachedMeta, cachedLists, cachedLabels] = await Promise.all([
+              cacheGet<TrelloCard[]>(`boardcards:${boardId}`, Number.POSITIVE_INFINITY),
+              cacheGet<BoardMetaCache>(`boardmeta:${boardId}`, Number.POSITIVE_INFINITY),
+              cacheGet<TrelloList[]>(`lists:${boardId}`, Number.POSITIVE_INFINITY),
+              cacheGet<TrelloLabel[]>(`labels:${boardId}`, Number.POSITIVE_INFINITY),
+            ]);
+            if (
+              cachedCards &&
+              cachedMeta?.dateLastActivity &&
+              cachedLists &&
+              cachedLabels &&
+              Date.now() - cachedMeta.fullSyncAt < FULL_SYNC_MAX_AGE_MS
+            ) {
+              const probe = await this.client.get<TrelloBoard>(`/boards/${boardId}`, {
+                fields: BOARD_FIELDS,
+              });
+              if (probe?.dateLastActivity && probe.dateLastActivity === cachedMeta.dateLastActivity) {
+                await cacheSet(`boardcards:${boardId}`, cachedCards);
+                return cachedCards;
+              }
+            }
+          }
+
           const cards = await load();
           // O painel abre o quadro por este caminho (filtro "Sem vínculo").
           // Reconciliar aqui faz as regras reagirem a mudanças feitas no Trello.
@@ -326,34 +448,57 @@ export class TrelloRepository {
     ).slice(0, 25);
     if (boardIds.length === 0) return cards;
 
-    const groups = await mapLimit(boardIds, 4, async (boardId) => {
-      try {
-        return [boardId, await this.getBoardLabels(boardId)] as const;
-      } catch {
-        return [boardId, [] as TrelloLabel[]] as const;
-      }
-    });
-    const labelsByBoard = new Map(groups);
+    const labelsByBoard = new Map<string, TrelloLabel[]>();
+    const missing: string[] = [];
 
-    return cards.map((card) => {
-      const boardLabels = labelsByBoard.get(card.idBoard);
-      if (!boardLabels || boardLabels.length === 0) return card;
-      const byId = new Map(boardLabels.map((label) => [label.id, label]));
-      let changed = false;
-      const labels = card.labels.map((label) => {
-        const source = byId.get(label.id);
-        if (!source) return label;
-        const color = source.color ?? label.color;
-        const name = label.name || source.name;
-        const idBoard = label.idBoard ?? source.idBoard;
-        if (color !== label.color || name !== label.name || idBoard !== label.idBoard) {
-          changed = true;
-          return { ...label, color, name, idBoard };
+    await Promise.all(
+      boardIds.map(async (boardId) => {
+        const cached = await cacheGet<TrelloLabel[]>(`labels:${boardId}`, CACHE_TTL.boardLabels);
+        if (cached) labelsByBoard.set(boardId, cached);
+        else missing.push(boardId);
+      }),
+    );
+
+    if (missing.length >= 2 && typeof this.client.batchGet === 'function') {
+      try {
+        const urls = missing.map(
+          (boardId) => `/boards/${boardId}/labels?fields=${LABEL_FIELDS}&limit=${MAX_CARDS}`,
+        );
+        const batchResults = await this.client.batchGet<TrelloLabel[]>(urls);
+        const stillMissing: string[] = [];
+        await Promise.all(
+          batchResults.map(async (result, idx) => {
+            const boardId = missing[idx]!;
+            if (result.ok && Array.isArray(result.data)) {
+              const filtered = result.data.filter((label) => Boolean(label?.id));
+              labelsByBoard.set(boardId, filtered);
+              await cacheSet(`labels:${boardId}`, filtered);
+            } else {
+              stillMissing.push(boardId);
+            }
+          }),
+        );
+        missing.length = 0;
+        missing.push(...stillMissing);
+      } catch {
+        // fallback para busca individual abaixo
+      }
+    }
+
+    if (missing.length > 0) {
+      const groups = await mapLimit(missing, 4, async (boardId) => {
+        try {
+          return [boardId, await this.getBoardLabels(boardId)] as const;
+        } catch {
+          return [boardId, [] as TrelloLabel[]] as const;
         }
-        return label;
       });
-      return changed ? { ...card, labels } : card;
-    });
+      for (const [boardId, labels] of groups) {
+        labelsByBoard.set(boardId, labels);
+      }
+    }
+
+    return this.mergeLabelsFromMap(cards, labelsByBoard);
   }
 
   private async searchCardsRaw(query: string): Promise<TrelloCardApi[]> {
@@ -447,7 +592,6 @@ export class TrelloRepository {
               Number.POSITIVE_INFINITY,
             )) ?? [];
           const cards = await this.recoverProcessCards(process, known, await load());
-          await this.refreshBoardLabels(cards);
           const synced = await this.reconcile(cards, false);
           await cacheSet(`process:${process}`, synced);
           return synced;
@@ -486,23 +630,21 @@ export class TrelloRepository {
     return mergeById(direct ?? [], fromBoards);
   }
 
-  async getAllLinkedCards(fresh = false, strict = false): Promise<TrelloCard[]> {
+  async getAllLinkedCards(fresh = false, strict = false, forceFull = false): Promise<TrelloCard[]> {
     const load = async () => {
       const settings = await this.settings();
       const searchQuery = 'description:SEI is:open';
-      const searched = strict
-        ? await this.searchCardsRaw(searchQuery)
-        : await this.safeSearch(searchQuery);
-
-      let fromDefaultBoard: TrelloCard[] = [];
-      if (settings.defaultBoardId) {
-        try {
-          fromDefaultBoard = await this.getBoardCards(settings.defaultBoardId, fresh, strict);
-        } catch (error) {
-          if (strict) throw error;
-          fromDefaultBoard = [];
-        }
-      }
+      const [searched, fromDefaultBoard] = await Promise.all([
+        strict ? this.searchCardsRaw(searchQuery) : this.safeSearch(searchQuery),
+        settings.defaultBoardId
+          ? this.getBoardCards(settings.defaultBoardId, fresh, strict, true, forceFull).catch(
+              (error) => {
+                if (strict) throw error;
+                return [] as TrelloCard[];
+              },
+            )
+          : Promise.resolve([] as TrelloCard[]),
+      ]);
 
       const merged = mergeById(fromDefaultBoard, toCards(asCardList(searched)));
       return this.applyBoardLabels(merged.filter((card) => card.links.length > 0));
@@ -512,7 +654,6 @@ export class TrelloRepository {
       return this.runFresh(async () => {
         try {
           const cards = await load();
-          await this.refreshBoardLabels(cards);
           const synced = await this.reconcile(cards, false);
           await cacheSet('all-linked', synced);
           // Regras que aceitam cartões sem vínculo precisam ver o quadro inteiro.
@@ -528,26 +669,6 @@ export class TrelloRepository {
     }
 
     return cacheGetOrSet('all-linked', CACHE_TTL.allLinkedCards, load);
-  }
-
-  /**
-   * Relê as etiquetas dos quadros envolvidos para refletir nomes e cores
-   * alterados diretamente no Trello.
-   */
-  private async refreshBoardLabels(cards: TrelloCard[]): Promise<void> {
-    const boardIds = Array.from(
-      new Set(cards.map((card) => card.idBoard).filter((id): id is string => Boolean(id))),
-    ).slice(0, 10);
-    if (boardIds.length === 0) return;
-    await mapLimit(boardIds, 3, async (boardId) => {
-      try {
-        // Usa o cache (TTL de 10 min). Forçar a busca de etiquetas em todos os
-        // quadros a cada abertura do processo deixava o painel lento.
-        await this.getBoardLabels(boardId);
-      } catch {
-        // mantém o cache atual se o quadro falhar
-      }
-    });
   }
 
   async createCard(input: {
@@ -1694,6 +1815,7 @@ export class TrelloRepository {
     await cacheDeleteByPrefixes([
       `labels:${boardId}`,
       `boardcards:${boardId}`,
+      `boardmeta:${boardId}`,
       'all-linked',
       'card:',
       'search:',
@@ -1706,6 +1828,7 @@ export class TrelloRepository {
     await cacheDeleteByPrefixes([
       `labels:${boardId}`,
       `boardcards:${boardId}`,
+      `boardmeta:${boardId}`,
       'all-linked',
       'card:',
       'search:',
@@ -1772,6 +1895,7 @@ export class TrelloRepository {
     });
     await cacheDeleteByPrefixes([
       raw?.idBoard ? `boardcards:${raw.idBoard}` : 'boardcards:',
+      raw?.idBoard ? `boardmeta:${raw.idBoard}` : 'boardmeta:',
       'all-linked',
       'search:',
     ]);
@@ -1787,15 +1911,39 @@ export class TrelloRepository {
   private mirrorSync: Promise<{ updated: number }> | null = null;
 
   private async syncMirrorGroup(group: MirrorGroup): Promise<number> {
-    const cards: TrelloCard[] = [];
-    for (const id of group.cardIds) {
+    let cards: TrelloCard[] = [];
+    let batched = false;
+    if (group.cardIds.length >= 2 && typeof this.client.batchGet === 'function') {
       try {
-        cards.push(await this.getCard(id, true));
-      } catch (error) {
-        // Só remove do grupo quando o Trello confirma que o cartão não existe.
-        // Falhas de rede, limite ou credenciais não podem quebrar o espelho.
-        if (error instanceof TrelloError && error.code === 'not_found') {
-          await removeMirrorCard(id);
+        const urls = group.cardIds.map(
+          (id) => `/cards/${id}?fields=${CARD_FIELDS}&board=true&list=true`,
+        );
+        const batchResults = await this.client.batchGet<TrelloCardApi>(urls, 'low');
+        const rawCards: TrelloCard[] = [];
+        for (const [index, result] of batchResults.entries()) {
+          const id = group.cardIds[index]!;
+          if (result.ok && result.data) {
+            rawCards.push(toCard(result.data));
+          } else if (result.status === 404) {
+            await removeMirrorCard(id);
+          }
+        }
+        cards = await this.applyBoardLabels(rawCards);
+        batched = true;
+      } catch {
+        cards = [];
+      }
+    }
+    if (!batched) {
+      for (const id of group.cardIds) {
+        try {
+          cards.push(await this.getCard(id, true));
+        } catch (error) {
+          // Só remove do grupo quando o Trello confirma que o cartão não existe.
+          // Falhas de rede, limite ou credenciais não podem quebrar o espelho.
+          if (error instanceof TrelloError && error.code === 'not_found') {
+            await removeMirrorCard(id);
+          }
         }
       }
     }
@@ -2102,6 +2250,7 @@ export class TrelloRepository {
     ];
     if (boardId) {
       tasks.push(
+        cacheDelete(`boardmeta:${boardId}`),
         cacheUpdate<TrelloCard[]>(`boardcards:${boardId}`, (cards) => {
           const next = cards.filter((item) => item.id !== cardId);
           return next.length === cards.length ? cards : next;
@@ -2109,7 +2258,7 @@ export class TrelloRepository {
         cacheDeleteByPrefix('search:'),
       );
     } else {
-      tasks.push(cacheDeleteByPrefixes(['boardcards:', 'search:']));
+      tasks.push(cacheDeleteByPrefixes(['boardcards:', 'boardmeta:', 'search:']));
     }
     await Promise.all(tasks);
   }
@@ -2126,7 +2275,14 @@ export class TrelloRepository {
   }
 
   private async invalidateCardCaches(): Promise<void> {
-    await cacheDeleteByPrefixes(['card:', 'all-linked', 'boardcards:', 'search:', 'checklists:']);
+    await cacheDeleteByPrefixes([
+      'card:',
+      'all-linked',
+      'boardcards:',
+      'boardmeta:',
+      'search:',
+      'checklists:',
+    ]);
   }
 
   /**
@@ -2185,16 +2341,39 @@ export class TrelloRepository {
     const seen = new Set(current.map((card) => card.id));
     const missing = known.filter((card) => !seen.has(card.id));
     if (missing.length === 0) return current;
-    const recovered = await Promise.all(
-      missing.map(async (card) => {
-        try {
-          const freshCard = await this.getCard(card.id, true);
-          return freshCard.links.includes(process) ? freshCard : null;
-        } catch {
-          return null;
-        }
-      }),
-    );
+
+    let recovered: Array<TrelloCard | null> | null = null;
+    if (missing.length >= 2 && typeof this.client.batchGet === 'function') {
+      try {
+        const urls = missing.map(
+          (card) => `/cards/${card.id}?fields=${CARD_FIELDS}&board=true&list=true`,
+        );
+        const batchResults = await this.client.batchGet<TrelloCardApi>(urls);
+        const rawCards = batchResults
+          .filter((item): item is { ok: true; status: number; data: TrelloCardApi } =>
+            Boolean(item.ok && item.data),
+          )
+          .map((item) => toCard(item.data));
+        const normalized = await this.applyBoardLabels(rawCards);
+        recovered = normalized.map((card) => (card.links.includes(process) ? card : null));
+      } catch {
+        recovered = null;
+      }
+    }
+
+    if (recovered === null) {
+      recovered = await Promise.all(
+        missing.map(async (card) => {
+          try {
+            const freshCard = await this.getCard(card.id, true);
+            return freshCard.links.includes(process) ? freshCard : null;
+          } catch {
+            return null;
+          }
+        }),
+      );
+    }
+
     return mergeById(
       current,
       recovered.filter((card): card is TrelloCard => Boolean(card)),

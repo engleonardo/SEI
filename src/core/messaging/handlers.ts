@@ -545,12 +545,16 @@ const handlers = {
   'trello:boards': (payload) => repository.getBoards(payload?.fresh),
   'trello:lists': ({ boardId, fresh }) => repository.getLists(boardId, fresh),
   'trello:update-list': ({ listId, pos }) => repository.updateListPosition(listId, pos),
-  'trello:board-cards': ({ boardId, fresh }) => repository.getBoardCards(boardId, fresh),
+  'trello:board-cards': ({ boardId, fresh, forceFull }) =>
+    repository.getBoardCards(boardId, fresh, false, true, forceFull),
+  'trello:board-cards-cache': ({ boardId }) => repository.getCachedBoardCards(boardId),
   'trello:card': ({ cardId, fresh }) => repository.getCard(cardId, fresh),
   'trello:cards-for-process': ({ processNumber, fresh }) =>
     repository.getCardsForProcess(processNumber, fresh),
   'trello:cards-for-process-cache': ({ processNumber }) => repository.getCachedCardsForProcess(processNumber),
-  'trello:all-linked-cards': (payload) => repository.getAllLinkedCards(payload?.fresh),
+  'trello:all-linked-cards': (payload) =>
+    repository.getAllLinkedCards(payload?.fresh, false, payload?.forceFull),
+  'trello:all-linked-cards-cache': () => repository.getCachedAllLinkedCards(),
   'trello:search-cards': ({ query }) => repository.searchCardsByName(query),
   'trello:unlinked-candidates': ({ boardId }) => repository.findUnlinkedCandidates(boardId),
   'trello:create-card': (payload) => repository.createCard(payload),
@@ -755,11 +759,13 @@ const demoHandlers = {
   'trello:boards': () => demo.demoBoards(),
   'trello:lists': ({ boardId }) => demo.demoLists(boardId),
   'trello:board-cards': ({ boardId }) => demo.demoBoardCards(boardId),
+  'trello:board-cards-cache': ({ boardId }) => demo.demoBoardCards(boardId),
   'trello:card': ({ cardId }) => demo.demoCard(cardId),
   'trello:cards-for-process': ({ processNumber }) => demo.demoCardsForProcess(processNumber),
   'trello:cards-for-process-cache': ({ processNumber }) =>
     demo.demoCardsForProcess(processNumber),
   'trello:all-linked-cards': () => demo.demoAllLinked(),
+  'trello:all-linked-cards-cache': () => demo.demoAllLinked(),
   'trello:search-cards': ({ query }) => demo.demoSearchCards(query),
   'trello:unlinked-candidates': async () => [],
   'trello:create-card': (payload) => demo.demoCreateCard(payload),

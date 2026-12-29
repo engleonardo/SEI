@@ -11,6 +11,7 @@ export interface TrelloLabel {
 export interface TrelloBoard {
   id: string;
   name: string;
+  dateLastActivity?: string | null;
 }
 
 export interface TrelloList {

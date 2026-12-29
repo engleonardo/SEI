@@ -201,4 +201,103 @@ describe('TrelloClient', () => {
       Authorization: 'Bearer new',
     });
   });
+
+  it('respeita limite de concorrência e executa prioridade high antes de low', async () => {
+    const order: string[] = [];
+    const resolvers: Array<() => void> = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      order.push(path);
+      await new Promise<void>((resolve) => {
+        resolvers.push(resolve);
+      });
+      return new Response('{"ok":true}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new TrelloClient(credentials, { maxConcurrent: 1, maxRequestsPerWindow: 20 });
+    const p1 = client.get('/first', {}, 'normal');
+    const pLow = client.get('/low', {}, 'low');
+    const pHigh = client.get('/high', {}, 'high');
+
+    await vi.waitFor(() => expect(order).toEqual(['/1/first']));
+    resolvers.shift()?.();
+    await vi.waitFor(() => expect(order).toEqual(['/1/first', '/1/high']));
+    resolvers.shift()?.();
+    await vi.waitFor(() => expect(order).toEqual(['/1/first', '/1/high', '/1/low']));
+    resolvers.shift()?.();
+
+    await Promise.all([p1, pLow, pHigh]);
+  });
+
+  it('aplica throttling pela janela deslizante', async () => {
+    const times: number[] = [];
+    const fetchMock = vi.fn(async () => {
+      times.push(Date.now());
+      return new Response('{"ok":true}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new TrelloClient(credentials, {
+      maxConcurrent: 5,
+      maxRequestsPerWindow: 2,
+      windowMs: 120,
+    });
+    await Promise.all([client.get('/a'), client.get('/b'), client.get('/c')]);
+
+    expect(times).toHaveLength(3);
+    expect(times[2]! - times[0]!).toBeGreaterThanOrEqual(100);
+  });
+
+  it('propaga cooldown global após HTTP 429', async () => {
+    const timestamps: number[] = [];
+    let first = true;
+    const fetchMock = vi.fn(async () => {
+      timestamps.push(Date.now());
+      if (first) {
+        first = false;
+        return new Response('rate limit', {
+          status: 429,
+          headers: { 'retry-after': '0.15' },
+        });
+      }
+      return new Response('{"ok":true}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new TrelloClient(credentials, { maxConcurrent: 1 });
+    const p1 = client.get('/one');
+    const p2 = client.get('/two');
+    await Promise.all([p1, p2]);
+
+    expect(timestamps.length).toBeGreaterThanOrEqual(3);
+    expect(timestamps[1]! - timestamps[0]!).toBeGreaterThanOrEqual(120);
+  });
+
+  it('fatia batchGet em grupos de até 10 URLs e preserva status mistos', async () => {
+    const calls: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const parsed = new URL(String(input));
+      expect(parsed.pathname).toBe('/1/batch');
+      const urls = (parsed.searchParams.get('urls') ?? '').split(',');
+      calls.push(String(urls.length));
+      const payload = urls.map((url, idx) =>
+        url.endsWith('missing') ? { 404: 'not found' } : { 200: { url, idx } },
+      );
+      return new Response(JSON.stringify(payload), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new TrelloClient(credentials);
+    const urls = Array.from({ length: 12 }, (_, idx) =>
+      idx === 3 ? '/cards/missing' : `/cards/c-${idx}`,
+    );
+    const results = await client.batchGet<{ url: string }>(urls);
+
+    expect(calls).toEqual(['10', '2']);
+    expect(results).toHaveLength(12);
+    expect(results[0]).toEqual({ ok: true, status: 200, data: { url: '/cards/c-0', idx: 0 } });
+    expect(results[3]).toEqual({ ok: false, status: 404, data: undefined });
+    expect(results[11]).toEqual({ ok: true, status: 200, data: { url: '/cards/c-11', idx: 1 } });
+  });
 });

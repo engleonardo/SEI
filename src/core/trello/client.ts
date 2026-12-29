@@ -88,22 +88,124 @@ function authHeaders(credentials: TrelloCredentials): Record<string, string> {
   return credentials.accessToken ? { Authorization: `Bearer ${credentials.accessToken}` } : {};
 }
 
+export type RequestPriority = 'high' | 'normal' | 'low';
+
+export interface BatchResult<T = unknown> {
+  ok: boolean;
+  status: number;
+  data?: T;
+}
+
+const PRIORITY_RANK: Record<RequestPriority, number> = {
+  high: 0,
+  normal: 1,
+  low: 2,
+};
+
+const DEFAULT_MAX_CONCURRENT = 6;
+const DEFAULT_MAX_PER_WINDOW = 85;
+const DEFAULT_WINDOW_MS = 10_000;
+const MAX_BATCH_URLS = 10;
+
+interface QueuedTask {
+  priority: RequestPriority;
+  seq: number;
+  run: () => void;
+}
+
 export interface TrelloClientOptions {
   /** Chamado uma única vez em HTTP 401 com Bearer para renovar o token OAuth. */
   onUnauthorized?: () => Promise<boolean>;
+  /** Limite de requisições simultâneas (padrão: 6). */
+  maxConcurrent?: number;
+  /** Limite de requisições por janela deslizante (padrão: 85 / 10s). */
+  maxRequestsPerWindow?: number;
+  /** Duração da janela deslizante em ms (padrão: 10_000). */
+  windowMs?: number;
 }
 
 export class TrelloClient {
   private readonly credentials: () => Promise<TrelloCredentials>;
   private readonly onUnauthorized?: () => Promise<boolean>;
+  private readonly maxConcurrent: number;
+  private readonly maxRequestsPerWindow: number;
+  private readonly windowMs: number;
   private readonly inFlight = new Map<string, Promise<unknown>>();
+  private activeCount = 0;
+  private timestamps: number[] = [];
+  private cooldownUntil = 0;
+  private queue: QueuedTask[] = [];
+  private nextSeq = 0;
+  private drainTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(credentials: () => Promise<TrelloCredentials>, options: TrelloClientOptions = {}) {
     this.credentials = credentials;
     this.onUnauthorized = options.onUnauthorized;
+    this.maxConcurrent = Math.max(1, options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT);
+    this.maxRequestsPerWindow = Math.max(1, options.maxRequestsPerWindow ?? DEFAULT_MAX_PER_WINDOW);
+    this.windowMs = Math.max(1, options.windowMs ?? DEFAULT_WINDOW_MS);
   }
 
-  get<T>(path: string, params: QueryParams = {}): Promise<T> {
+  private schedule<T>(priority: RequestPriority, task: () => Promise<T>): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      this.queue.push({
+        priority,
+        seq: this.nextSeq++,
+        run: () => {
+          this.activeCount += 1;
+          this.timestamps.push(Date.now());
+          task()
+            .then(resolve, reject)
+            .finally(() => {
+              this.activeCount -= 1;
+              this.drain();
+            });
+        },
+      });
+      this.drain();
+    });
+  }
+
+  private drain(): void {
+    if (this.drainTimer) {
+      clearTimeout(this.drainTimer);
+      this.drainTimer = null;
+    }
+
+    while (this.queue.length > 0) {
+      if (this.activeCount >= this.maxConcurrent) return;
+
+      const now = Date.now();
+      if (now < this.cooldownUntil) {
+        this.drainTimer = setTimeout(() => this.drain(), this.cooldownUntil - now);
+        return;
+      }
+
+      this.timestamps = this.timestamps.filter((at) => now - at < this.windowMs);
+      if (this.timestamps.length >= this.maxRequestsPerWindow) {
+        const oldest = this.timestamps[0]!;
+        const waitMs = Math.max(1, this.windowMs - (now - oldest));
+        this.drainTimer = setTimeout(() => this.drain(), waitMs);
+        return;
+      }
+
+      let bestIndex = 0;
+      for (let i = 1; i < this.queue.length; i += 1) {
+        const current = this.queue[i]!;
+        const best = this.queue[bestIndex]!;
+        if (
+          PRIORITY_RANK[current.priority] < PRIORITY_RANK[best.priority] ||
+          (PRIORITY_RANK[current.priority] === PRIORITY_RANK[best.priority] && current.seq < best.seq)
+        ) {
+          bestIndex = i;
+        }
+      }
+      const [next] = this.queue.splice(bestIndex, 1);
+      next!.run();
+    }
+  }
+
+  get<T>(path: string, params: QueryParams = {}, priority: RequestPriority = 'normal'): Promise<T> {
     const key = `${path}?${new URLSearchParams(
       Object.entries(params)
         .filter(([, value]) => value !== undefined && value !== null)
@@ -114,14 +216,66 @@ export class TrelloClient {
     const pending = this.inFlight.get(key);
     if (pending) return pending as Promise<T>;
 
-    const promise = this.request<T>('GET', path, params)
-      .finally(() => this.inFlight.delete(key));
+    const promise = this.schedule(priority, () => this.request<T>('GET', path, params)).finally(() =>
+      this.inFlight.delete(key),
+    );
     this.inFlight.set(key, promise);
     return promise;
   }
 
-  post<T>(path: string, body: QueryParams = {}): Promise<T> {
-    return this.request<T>('POST', path, {}, body);
+  /**
+   * Executa até 10 GETs por chamada via `/1/batch` do Trello.
+   * Com apenas 1 URL, chama `get` diretamente para economizar envelope.
+   */
+  async batchGet<T = unknown>(
+    urls: string[],
+    priority: RequestPriority = 'normal',
+  ): Promise<BatchResult<T>[]> {
+    if (urls.length === 0) return [];
+    if (urls.length === 1) {
+      const parsed = new URL(urls[0]!, 'https://api.trello.com');
+      const params: QueryParams = {};
+      parsed.searchParams.forEach((value, name) => {
+        params[name] = value;
+      });
+      try {
+        const data = await this.get<T>(parsed.pathname, params, priority);
+        return [{ ok: true, status: 200, data }];
+      } catch (error) {
+        if (error instanceof TrelloError) {
+          return [{ ok: false, status: error.status ?? 0 }];
+        }
+        throw error;
+      }
+    }
+
+    const results: BatchResult<T>[] = [];
+    for (let index = 0; index < urls.length; index += MAX_BATCH_URLS) {
+      const chunk = urls.slice(index, index + MAX_BATCH_URLS);
+      const response = await this.get<Array<Record<string, unknown>>>(
+        '/batch',
+        { urls: chunk.join(',') },
+        priority,
+      );
+      if (!Array.isArray(response) || response.length !== chunk.length) {
+        throw new TrelloError('unknown', 'Resposta inválida de /batch do Trello.');
+      }
+      for (const entry of response) {
+        const statusKey = entry && typeof entry === 'object' ? Object.keys(entry)[0] : undefined;
+        const status = statusKey ? Number(statusKey) : 0;
+        const ok = Number.isFinite(status) && status >= 200 && status < 300;
+        results.push({
+          ok,
+          status: Number.isFinite(status) ? status : 0,
+          data: ok && statusKey ? (entry[statusKey] as T) : undefined,
+        });
+      }
+    }
+    return results;
+  }
+
+  post<T>(path: string, body: QueryParams = {}, priority: RequestPriority = 'high'): Promise<T> {
+    return this.schedule(priority, () => this.request<T>('POST', path, {}, body));
   }
 
   /**
@@ -129,7 +283,15 @@ export class TrelloClient {
    * Trello caso a resposta se perca (exceto um único retry após refresh OAuth
    * em resposta HTTP 401).
    */
-  async postMultipart<T>(
+  postMultipart<T>(
+    path: string,
+    file: { bytes: Uint8Array; name: string; mimeType: string },
+    priority: RequestPriority = 'high',
+  ): Promise<T> {
+    return this.schedule(priority, () => this.postMultipartInternal<T>(path, file));
+  }
+
+  private async postMultipartInternal<T>(
     path: string,
     file: { bytes: Uint8Array; name: string; mimeType: string },
   ): Promise<T> {
@@ -200,12 +362,12 @@ export class TrelloClient {
     }
   }
 
-  put<T>(path: string, body: QueryParams = {}): Promise<T> {
-    return this.request<T>('PUT', path, {}, body);
+  put<T>(path: string, body: QueryParams = {}, priority: RequestPriority = 'high'): Promise<T> {
+    return this.schedule(priority, () => this.request<T>('PUT', path, {}, body));
   }
 
-  delete<T>(path: string, params: QueryParams = {}): Promise<T> {
-    return this.request<T>('DELETE', path, params);
+  delete<T>(path: string, params: QueryParams = {}, priority: RequestPriority = 'high'): Promise<T> {
+    return this.schedule(priority, () => this.request<T>('DELETE', path, params));
   }
 
   private async request<T>(
@@ -306,11 +468,15 @@ export class TrelloClient {
         const error = errorFromResponse(response.status, text, response);
         lastError = error;
 
-        if (
-          (error.code === 'rate_limit' || (error.code === 'server' && canRetry)) &&
-          attempt < MAX_ATTEMPTS
-        ) {
+        if (error.code === 'rate_limit') {
           const delay = error.retryAfterMs ?? Math.min(8_000, 2 ** (attempt - 1) * 1_000);
+          this.cooldownUntil = Math.max(this.cooldownUntil, Date.now() + delay);
+          if (attempt < MAX_ATTEMPTS) {
+            await sleep(delay);
+            continue;
+          }
+        } else if (error.code === 'server' && canRetry && attempt < MAX_ATTEMPTS) {
+          const delay = Math.min(8_000, 2 ** (attempt - 1) * 1_000);
           await sleep(delay);
           continue;
         }

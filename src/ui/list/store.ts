@@ -1,6 +1,5 @@
 import type { Settings, TrelloCard } from '../../core/domain/types';
 import { callRpc, errorMessage } from '../../core/messaging/client';
-import { markSyncChanged } from '../../core/storage/sync-tick';
 import { EMPTY_FILTERS, sanitizeListFilters, type ListFilters } from '../filters';
 import { Store } from '../store';
 
@@ -44,16 +43,34 @@ export const listStore = new Store<ListState>({
 
 let pending: Promise<void> | null = null;
 
-export async function loadList(): Promise<void> {
+export async function loadList(options?: { forceFull?: boolean }): Promise<void> {
   if (pending) return pending;
-  listStore.set((previous) => ({ ...previous, loading: true, error: null }));
+  const hasCards = listStore.get().cards.length > 0;
+  listStore.set((previous) => ({ ...previous, loading: !hasCards, error: null }));
 
   pending = (async () => {
     try {
-      const [cards, settings] = await Promise.all([
-        callRpc('trello:all-linked-cards', { fresh: true }),
-        callRpc('settings:get', undefined),
-      ]);
+      const settingsPromise = callRpc('settings:get', undefined);
+      const cachePromise = hasCards
+        ? Promise.resolve<TrelloCard[] | null>(null)
+        : callRpc('trello:all-linked-cards-cache', undefined).catch(() => null);
+      const freshPromise = callRpc('trello:all-linked-cards', {
+        fresh: true,
+        forceFull: options?.forceFull,
+      });
+
+      const [settings, cached] = await Promise.all([settingsPromise, cachePromise]);
+      if (cached && cached.length > 0) {
+        listStore.set((previous) => ({
+          ...previous,
+          loading: false,
+          error: null,
+          cards: previous.cards.length > 0 ? previous.cards : cached,
+          settings,
+        }));
+      }
+
+      const cards = await freshPromise;
       listStore.set((previous) => ({
         ...previous,
         loading: false,
@@ -62,7 +79,6 @@ export async function loadList(): Promise<void> {
         settings,
         lastUpdated: Date.now(),
       }));
-      void markSyncChanged();
     } catch (cause) {
       listStore.set((previous) => ({
         ...previous,

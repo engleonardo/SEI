@@ -136,9 +136,11 @@ function Dashboard() {
   const defaultBoardApplied = useRef(false);
   const mirrorSynced = useRef(false);
   const skipNextLoad = useRef(false);
+  const lastLoadedAt = useRef(0);
+  const loadedBoardId = useRef('');
 
   const load = useCallback(
-    async (silent = false, quiet = false) => {
+    async (silent = false, quiet = false, forceFull = false) => {
       const seq = ++loadSeq.current;
       if (!silent) setLoading(true);
       if (!quiet) setRefreshing(true);
@@ -186,6 +188,36 @@ function Dashboard() {
           // Sem vínculo só pode ser descoberto dentro de um quadro. Quando o
           // filtro é "Todos os quadros", usamos o quadro padrão para esses cartões.
           const unlinkedBoardId = effectiveBoardId || nextSettings.defaultBoardId;
+          loadedBoardId.current = effectiveBoardId;
+
+          // SWR: mostra cache imediatamente enquanto a validação/atualização roda em segundo plano.
+          if (!silent) {
+            if (filters.link === 'unlinked' && unlinkedBoardId) {
+              const cached = await callRpc('trello:board-cards-cache', {
+                boardId: unlinkedBoardId,
+              }).catch(() => null);
+              if (cached && seq === loadSeq.current) {
+                setCards(cached.filter((card) => card.links.length === 0));
+                setLoading(false);
+              }
+            } else if (effectiveBoardId) {
+              const cached = await callRpc('trello:board-cards-cache', {
+                boardId: effectiveBoardId,
+              }).catch(() => null);
+              if (cached && seq === loadSeq.current) {
+                setCards(
+                  filters.link === 'linked' ? cached.filter((card) => card.links.length > 0) : cached,
+                );
+                setLoading(false);
+              }
+            } else {
+              const cached = await callRpc('trello:all-linked-cards-cache', undefined).catch(() => null);
+              if (cached && seq === loadSeq.current) {
+                setCards(cached);
+                setLoading(false);
+              }
+            }
+          }
 
           if (filters.link === 'unlinked') {
             if (!unlinkedBoardId) {
@@ -194,6 +226,7 @@ function Dashboard() {
               const boardCards = await callRpc('trello:board-cards', {
                 boardId: unlinkedBoardId,
                 fresh: true,
+                forceFull,
               });
               if (seq === loadSeq.current) {
                 setCards(boardCards.filter((card) => card.links.length === 0));
@@ -205,6 +238,7 @@ function Dashboard() {
             const boardCards = await callRpc('trello:board-cards', {
               boardId: effectiveBoardId,
               fresh: true,
+              forceFull,
             });
             if (seq === loadSeq.current) {
               setCards(
@@ -215,8 +249,8 @@ function Dashboard() {
             // Todos os quadros: vinculados de todo o Trello + sem vínculo do
             // quadro padrão (não há como descobrir sem vínculo fora dos quadros).
             const [linked, boardCards] = await Promise.all([
-              callRpc('trello:all-linked-cards', { fresh: true }),
-              callRpc('trello:board-cards', { boardId: unlinkedBoardId, fresh: true }).catch(
+              callRpc('trello:all-linked-cards', { fresh: true, forceFull }),
+              callRpc('trello:board-cards', { boardId: unlinkedBoardId, fresh: true, forceFull }).catch(
                 () => [] as TrelloCard[],
               ),
             ]);
@@ -229,13 +263,25 @@ function Dashboard() {
               setCards(Array.from(merged.values()));
             }
           } else {
-            const nextCards = await callRpc('trello:all-linked-cards', { fresh: true });
+            const nextCards = await callRpc('trello:all-linked-cards', { fresh: true, forceFull });
             if (seq === loadSeq.current) setCards(nextCards);
           }
+
+          if (forceFull && effectiveBoardId && seq === loadSeq.current) {
+            callRpc('trello:lists', { boardId: effectiveBoardId, fresh: false })
+              .then((value) => {
+                if (seq === loadSeq.current) setBoardLists(Array.isArray(value) ? value : []);
+              })
+              .catch(() => undefined);
+          }
         } else if (seq === loadSeq.current) {
+          loadedBoardId.current = '';
           setCards([]);
         }
-        if (seq === loadSeq.current) writeLastVisit();
+        if (seq === loadSeq.current) {
+          lastLoadedAt.current = Date.now();
+          writeLastVisit();
+        }
       } catch (cause) {
         if (seq === loadSeq.current) setError(errorMessage(cause));
       } finally {
@@ -264,6 +310,7 @@ function Dashboard() {
     setFilters(DEFAULT_FILTERS);
     saveFilters(DEFAULT_FILTERS);
     defaultBoardApplied.current = false;
+    loadedBoardId.current = '';
   }, [connected, loading]);
 
   useEffect(() => {
@@ -302,28 +349,37 @@ function Dashboard() {
     };
   }, [load]);
 
-  // Atualização sem clique: ao voltar ao painel e quando o SEI avisa que mudou algo.
+  // Atualização sem clique: imediata em sync-tick e com cooldown de 15s no foco/aba.
   useEffect(() => {
-    let timer: number | null = null;
-    const refresh = () => {
+    let syncTimer: number | null = null;
+    let focusTimer: number | null = null;
+    const refreshFromSync = () => {
       if (document.visibilityState !== 'visible') return;
-      if (timer) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        timer = null;
+      if (syncTimer) window.clearTimeout(syncTimer);
+      syncTimer = window.setTimeout(() => {
+        syncTimer = null;
         void load(true, true);
-      }, 700);
+      }, 400);
     };
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') refresh();
+    const refreshFromFocus = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastLoadedAt.current < 15_000) return;
+      if (focusTimer) window.clearTimeout(focusTimer);
+      focusTimer = window.setTimeout(() => {
+        focusTimer = null;
+        if (Date.now() - lastLoadedAt.current < 15_000) return;
+        void load(true, true);
+      }, 500);
     };
-    window.addEventListener('focus', refresh);
-    document.addEventListener('visibilitychange', onVisibility);
-    const unwatch = watchSyncChanges(refresh);
+    window.addEventListener('focus', refreshFromFocus);
+    document.addEventListener('visibilitychange', refreshFromFocus);
+    const unwatch = watchSyncChanges(refreshFromSync);
     return () => {
-      window.removeEventListener('focus', refresh);
-      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', refreshFromFocus);
+      document.removeEventListener('visibilitychange', refreshFromFocus);
       unwatch();
-      if (timer) window.clearTimeout(timer);
+      if (syncTimer) window.clearTimeout(syncTimer);
+      if (focusTimer) window.clearTimeout(focusTimer);
     };
   }, [load]);
 
@@ -331,9 +387,11 @@ function Dashboard() {
     if (defaultBoardApplied.current) return;
     if (!settings?.defaultBoardId) return;
     defaultBoardApplied.current = true;
+    const targetBoardId = settings.defaultBoardId;
     setFilters((previous) => {
       if (previous.boardId) return previous;
-      const next = { ...previous, boardId: settings.defaultBoardId };
+      if (loadedBoardId.current === targetBoardId) skipNextLoad.current = true;
+      const next = { ...previous, boardId: targetBoardId };
       saveFilters(next);
       return next;
     });
@@ -346,6 +404,7 @@ function Dashboard() {
     if (!first) return;
     setFilters((previous) => {
       if (previous.boardId) return previous;
+      if (loadedBoardId.current === first) skipNextLoad.current = true;
       const next = { ...previous, boardId: first };
       saveFilters(next);
       return next;
@@ -363,7 +422,7 @@ function Dashboard() {
       return;
     }
     let active = true;
-    callRpc('trello:lists', { boardId, fresh: true })
+    callRpc('trello:lists', { boardId, fresh: false })
       .then((value) => {
         if (active) setBoardLists(Array.isArray(value) ? value : []);
       })
@@ -1083,7 +1142,7 @@ function Dashboard() {
             <button
               type="button"
               className="sfo-btn sfo-btn--sm"
-              onClick={() => void load(true)}
+              onClick={() => void load(true, false, true)}
               disabled={refreshing}
             >
               {refreshing ? <span className="sfo-spinner" /> : <Icon name="refresh" size={14} />}

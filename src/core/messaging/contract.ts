@@ -47,7 +47,11 @@ export interface RpcMap {
   'trello:boards': { payload: { fresh?: boolean } | undefined; result: TrelloBoard[] };
   'trello:lists': { payload: { boardId: string; fresh?: boolean }; result: TrelloList[] };
   'trello:update-list': { payload: { listId: string; pos: number }; result: TrelloList };
-  'trello:board-cards': { payload: { boardId: string; fresh?: boolean }; result: TrelloCard[] };
+  'trello:board-cards': {
+    payload: { boardId: string; fresh?: boolean; forceFull?: boolean };
+    result: TrelloCard[];
+  };
+  'trello:board-cards-cache': { payload: { boardId: string }; result: TrelloCard[] | null };
   'trello:card': { payload: { cardId: string; fresh?: boolean }; result: TrelloCard };
   'trello:cards-for-process': {
     payload: { processNumber: string; fresh?: boolean };
@@ -57,7 +61,11 @@ export interface RpcMap {
     payload: { processNumber: string };
     result: TrelloCard[] | null;
   };
-  'trello:all-linked-cards': { payload: { fresh?: boolean } | undefined; result: TrelloCard[] };
+  'trello:all-linked-cards': {
+    payload: { fresh?: boolean; forceFull?: boolean } | undefined;
+    result: TrelloCard[];
+  };
+  'trello:all-linked-cards-cache': { payload: undefined; result: TrelloCard[] | null };
   'trello:search-cards': { payload: { query: string }; result: TrelloCard[] };
   'trello:unlinked-candidates': {
     payload: { boardId: string };

@@ -4,6 +4,7 @@ import type { SeiProcessRow } from '../../core/domain/types';
 import { normalizeProcessNumber } from '../../core/domain/process';
 import { findCommandBar, findProcessRows, findProcessTable, parseTooltip } from '../../core/sei/rows';
 import { getSettings, watchSettings } from '../../core/storage/settings';
+import { watchSyncChanges } from '../../core/storage/sync-tick';
 import { callRpc } from '../../core/messaging/client';
 import { createShadowHost, mountReact } from '../shadow';
 import { effectiveTheme, getThemePreference, setThemePreference } from '../theme';
@@ -12,6 +13,8 @@ import { ListToolbar } from './ListToolbar';
 import { ProcessRowCards } from './ProcessRowCards';
 import { RowAction } from './RowAction';
 import { listStore, loadList, setRowCounts } from './store';
+
+const FOCUS_COOLDOWN_MS = 15_000;
 
 interface RowEntry {
   row: HTMLTableRowElement;
@@ -100,7 +103,11 @@ export class ListManager {
   private keyHandler: ((event: KeyboardEvent) => void) | null = null;
   private unsubscribe: (() => void) | null = null;
   private unwatchSettings: (() => void) | null = null;
+  private unwatchSync: (() => void) | null = null;
+  private onFocusRefresh: (() => void) | null = null;
   private timer: number | null = null;
+  private syncTimer: number | null = null;
+  private focusTimer: number | null = null;
   private refreshTimer: number | null = null;
   private catalogTimer: number | null = null;
   private catalogSignature = '';
@@ -137,6 +144,28 @@ export class ListManager {
       this.scheduleSync();
     });
     this.watchMediaTheme();
+    this.unwatchSync = watchSyncChanges(() => {
+      if (this.destroyed || document.visibilityState !== 'visible') return;
+      if (this.syncTimer) window.clearTimeout(this.syncTimer);
+      this.syncTimer = window.setTimeout(() => {
+        this.syncTimer = null;
+        void loadList();
+      }, 400);
+    });
+    this.onFocusRefresh = () => {
+      if (this.destroyed || document.visibilityState !== 'visible') return;
+      const last = listStore.get().lastUpdated ?? 0;
+      if (Date.now() - last < FOCUS_COOLDOWN_MS) return;
+      if (this.focusTimer) window.clearTimeout(this.focusTimer);
+      this.focusTimer = window.setTimeout(() => {
+        this.focusTimer = null;
+        const latest = listStore.get().lastUpdated ?? 0;
+        if (Date.now() - latest < FOCUS_COOLDOWN_MS) return;
+        void loadList();
+      }, 500);
+    };
+    window.addEventListener('focus', this.onFocusRefresh);
+    document.addEventListener('visibilitychange', this.onFocusRefresh);
     this.observer = new MutationObserver(() => this.scheduleReconcile());
     this.observer.observe(document.body, { childList: true, subtree: true });
 
@@ -189,7 +218,12 @@ export class ListManager {
     if (this.keyHandler) document.removeEventListener('keydown', this.keyHandler);
     this.unsubscribe?.();
     this.unwatchSettings?.();
+    this.unwatchSync?.();
     this.unwatchProcesses?.();
+    if (this.onFocusRefresh) {
+      window.removeEventListener('focus', this.onFocusRefresh);
+      document.removeEventListener('visibilitychange', this.onFocusRefresh);
+    }
     if (this.mediaQuery && this.onMediaChange) {
       if (typeof this.mediaQuery.removeEventListener === 'function') {
         this.mediaQuery.removeEventListener('change', this.onMediaChange);
@@ -198,6 +232,8 @@ export class ListManager {
       }
     }
     if (this.timer) window.clearTimeout(this.timer);
+    if (this.syncTimer) window.clearTimeout(this.syncTimer);
+    if (this.focusTimer) window.clearTimeout(this.focusTimer);
     if (this.catalogTimer) window.clearTimeout(this.catalogTimer);
     if (this.refreshTimer) window.clearInterval(this.refreshTimer);
 
