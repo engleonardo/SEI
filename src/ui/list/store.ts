@@ -13,6 +13,7 @@ export interface ListState {
   loading: boolean;
   error: string | null;
   cards: TrelloCard[];
+  cardsByProcess: ReadonlyMap<string, TrelloCard[]>;
   settings: Settings | null;
   filters: ListFilters;
   lastUpdated: number | null;
@@ -20,6 +21,33 @@ export interface ListState {
 }
 
 const FILTERS_STORAGE_KEY = 'sei-flow:filters:v1';
+export const EMPTY_CARDS: TrelloCard[] = [];
+
+function indexCardsByProcess(
+  cards: TrelloCard[],
+  previous?: ReadonlyMap<string, TrelloCard[]>,
+): Map<string, TrelloCard[]> {
+  const grouped = new Map<string, TrelloCard[]>();
+  for (const card of cards) {
+    for (const link of card.links) {
+      let bucket = grouped.get(link);
+      if (!bucket) {
+        bucket = [];
+        grouped.set(link, bucket);
+      }
+      bucket.push(card);
+    }
+  }
+  if (previous) {
+    for (const [process, list] of grouped) {
+      const prev = previous.get(process);
+      if (prev && prev.length === list.length && prev.every((card, index) => card === list[index])) {
+        grouped.set(process, prev);
+      }
+    }
+  }
+  return grouped;
+}
 
 function loadFilters(): ListFilters {
   try {
@@ -35,6 +63,7 @@ export const listStore = new Store<ListState>({
   loading: false,
   error: null,
   cards: [],
+  cardsByProcess: new Map(),
   settings: null,
   filters: loadFilters(),
   lastUpdated: null,
@@ -61,13 +90,20 @@ export async function loadList(options?: { forceFull?: boolean }): Promise<void>
 
       const [settings, cached] = await Promise.all([settingsPromise, cachePromise]);
       if (cached && cached.length > 0) {
-        listStore.set((previous) => ({
-          ...previous,
-          loading: false,
-          error: null,
-          cards: previous.cards.length > 0 ? previous.cards : cached,
-          settings,
-        }));
+        listStore.set((previous) => {
+          const cards = previous.cards.length > 0 ? previous.cards : cached;
+          return {
+            ...previous,
+            loading: false,
+            error: null,
+            cards,
+            cardsByProcess:
+              previous.cards.length > 0
+                ? previous.cardsByProcess
+                : indexCardsByProcess(cards, previous.cardsByProcess),
+            settings,
+          };
+        });
       }
 
       const cards = await freshPromise;
@@ -76,6 +112,7 @@ export async function loadList(options?: { forceFull?: boolean }): Promise<void>
         loading: false,
         error: null,
         cards,
+        cardsByProcess: indexCardsByProcess(cards, previous.cardsByProcess),
         settings,
         lastUpdated: Date.now(),
       }));
@@ -94,7 +131,7 @@ export async function loadList(options?: { forceFull?: boolean }): Promise<void>
 }
 
 export function cardsForProcess(processNumber: string): TrelloCard[] {
-  return listStore.get().cards.filter((card) => card.links.includes(processNumber));
+  return listStore.get().cardsByProcess.get(processNumber) ?? EMPTY_CARDS;
 }
 
 export function setFilters(patch: Partial<ListFilters>): void {
@@ -112,18 +149,27 @@ export function setFilters(patch: Partial<ListFilters>): void {
 export function updateCard(updated: TrelloCard): void {
   listStore.set((previous) => {
     const exists = previous.cards.some((card) => card.id === updated.id);
-    const cards = exists
+    const merged = exists
       ? previous.cards.map((card) => (card.id === updated.id ? updated : card))
       : [...previous.cards, updated];
-    return { ...previous, cards: cards.filter((card) => card.links.length > 0) };
+    const cards = merged.filter((card) => card.links.length > 0);
+    return {
+      ...previous,
+      cards,
+      cardsByProcess: indexCardsByProcess(cards, previous.cardsByProcess),
+    };
   });
 }
 
 export function removeCard(cardId: string): void {
-  listStore.set((previous) => ({
-    ...previous,
-    cards: previous.cards.filter((card) => card.id !== cardId),
-  }));
+  listStore.set((previous) => {
+    const cards = previous.cards.filter((card) => card.id !== cardId);
+    return {
+      ...previous,
+      cards,
+      cardsByProcess: indexCardsByProcess(cards, previous.cardsByProcess),
+    };
+  });
 }
 
 export function addCards(newCards: TrelloCard[]): void {
@@ -132,7 +178,12 @@ export function addCards(newCards: TrelloCard[]): void {
     for (const card of newCards) {
       if (card.links.length > 0) map.set(card.id, card);
     }
-    return { ...previous, cards: Array.from(map.values()) };
+    const cards = Array.from(map.values());
+    return {
+      ...previous,
+      cards,
+      cardsByProcess: indexCardsByProcess(cards, previous.cardsByProcess),
+    };
   });
 }
 

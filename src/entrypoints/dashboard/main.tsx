@@ -19,6 +19,7 @@ import { ActivationCard } from './ActivationCard';
 import { DashboardCard } from './DashboardCard';
 import { KanbanBoard } from './KanbanBoard';
 import { DashboardFilters, type LabelFilterOption, type TypeFilterOption } from './DashboardFilters';
+import { downloadCardsCsv } from './export-csv';
 import {
   ACTIVITY_FILTER_OPTIONS,
   DEFAULT_FILTERS,
@@ -27,7 +28,6 @@ import {
   SORT_GROUPS,
   SORT_OPTIONS,
   activeFilterCount,
-  cardsToCsv,
   dueBucket,
   groupCards,
   loadFilters,
@@ -660,23 +660,29 @@ function Dashboard() {
     settings?.defaultBoardName,
   ]);
 
-  const renameListById = async (listId: string, name: string) => {
-    const boardId = filters.boardId;
-    if (!boardId) return;
-    const updated = await callRpc('trello:rename-list', { boardId, listId, name });
-    setBoardLists((previous) =>
-      previous.map((list) => (list.id === updated.id ? { ...list, ...updated } : list)),
-    );
-    await load(true, true);
-  };
+  const renameListById = useCallback(
+    async (listId: string, name: string) => {
+      const boardId = filters.boardId;
+      if (!boardId) return;
+      const updated = await callRpc('trello:rename-list', { boardId, listId, name });
+      setBoardLists((previous) =>
+        previous.map((list) => (list.id === updated.id ? { ...list, ...updated } : list)),
+      );
+      await load(true, true);
+    },
+    [filters.boardId, load],
+  );
 
-  const createListByName = async (name: string) => {
-    const boardId = filters.boardId;
-    if (!boardId) return;
-    const created = await callRpc('trello:create-list', { boardId, name });
-    setBoardLists((previous) => [...previous, created]);
-    await load(true, true);
-  };
+  const createListByName = useCallback(
+    async (name: string) => {
+      const boardId = filters.boardId;
+      if (!boardId) return;
+      const created = await callRpc('trello:create-list', { boardId, name });
+      setBoardLists((previous) => [...previous, created]);
+      await load(true, true);
+    },
+    [filters.boardId, load],
+  );
 
   const createList = async () => {
     const name = newListName.trim();
@@ -712,26 +718,17 @@ function Dashboard() {
       showToast('Não há cartões para exportar com os filtros atuais.', 'error');
       return;
     }
-    const csv = `\uFEFF${cardsToCsv(visibleCards, catalog)}`;
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `sei-flow-cartoes-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
+    downloadCardsCsv(visibleCards, catalog);
     showToast(`${visibleCards.length} cartão(ões) exportado(s).`, 'success');
   };
 
-  const handleChanged = (updated: TrelloCard) => {
+  const handleChanged = useCallback((updated: TrelloCard) => {
     setCards((previous) => previous.map((card) => (card.id === updated.id ? updated : card)));
-  };
+  }, []);
 
-  const handleRemoved = (cardId: string) => {
+  const handleRemoved = useCallback((cardId: string) => {
     setCards((previous) => previous.filter((card) => card.id !== cardId));
-  };
+  }, []);
 
   const changeView = (next: 'list' | 'board') => {
     setView(next);
@@ -742,10 +739,10 @@ function Dashboard() {
     }
   };
 
-  const openCreate = (target: { boardId: string; listId: string } | null = null) => {
+  const openCreate = useCallback((target: { boardId: string; listId: string } | null = null) => {
     setCreateTarget(target);
     setShowCreate(true);
-  };
+  }, []);
 
   const closeCreate = () => {
     setShowCreate(false);
@@ -861,7 +858,7 @@ function Dashboard() {
     setMoveHistory([]);
   }, [filters.boardId]);
 
-  const handleProcessesRead = (numbers: string[]) => {
+  const handleProcessesRead = useCallback((numbers: string[]) => {
     setCatalog((previous) => {
       let changed = false;
       const next = { ...previous };
@@ -873,16 +870,21 @@ function Dashboard() {
       }
       return changed ? next : previous;
     });
-  };
+  }, []);
 
-  const handleToggleLabel = (labelId: string) => {
-    updateFilters({
-      labelIds: filters.labelIds.includes(labelId)
-        ? filters.labelIds.filter((id) => id !== labelId)
-        : [...filters.labelIds, labelId],
-      withoutLabels: false,
+  const handleToggleLabel = useCallback((labelId: string) => {
+    setFilters((previous) => {
+      const next: Filters = {
+        ...previous,
+        labelIds: previous.labelIds.includes(labelId)
+          ? previous.labelIds.filter((id) => id !== labelId)
+          : [...previous.labelIds, labelId],
+        withoutLabels: false,
+      };
+      saveFilters(next);
+      return next;
     });
-  };
+  }, []);
 
   const toggleLinkFilter = (target: 'linked' | 'unlinked') => {
     const link = filters.link === target ? 'all' : target;

@@ -1,7 +1,9 @@
-import { useStore } from '../store';
+import { memo } from 'react';
+import { shallowArrayEqual, useStoreSelector } from '../store';
 import { CardStack } from '../components/CardStack';
 import { classNames } from '../utils';
 import {
+  EMPTY_CARDS,
   addCards,
   listStore,
   loadList,
@@ -10,7 +12,7 @@ import {
   updateCard,
 } from './store';
 
-export function ProcessRowCards({
+export const ProcessRowCards = memo(function ProcessRowCards({
   processNumber,
   compact = true,
   highlight = false,
@@ -19,8 +21,12 @@ export function ProcessRowCards({
   compact?: boolean;
   highlight?: boolean;
 }) {
-  const state = useStore(listStore);
-  const cards = state.cards.filter((card) => card.links.includes(processNumber));
+  const cards = useStoreSelector(
+    listStore,
+    (state) => state.cardsByProcess.get(processNumber) ?? EMPTY_CARDS,
+    shallowArrayEqual,
+  );
+  const activeLabels = useStoreSelector(listStore, (state) => state.filters.labelIds);
   if (cards.length === 0) return null;
 
   return (
@@ -31,7 +37,7 @@ export function ProcessRowCards({
         compact={compact}
         highlight={highlight}
         showHeader={false}
-        activeLabels={state.filters.labelIds}
+        activeLabels={activeLabels}
         onToggleLabel={toggleLabelFilter}
         onReload={() => void loadList()}
         onChanged={updateCard}
@@ -40,4 +46,4 @@ export function ProcessRowCards({
       />
     </div>
   );
-}
+});

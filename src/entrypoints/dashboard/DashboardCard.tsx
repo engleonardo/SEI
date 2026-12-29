@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties, type FocusEvent, type ReactNode } from 'react';
+import { memo, useRef, useState, type CSSProperties, type FocusEvent, type ReactNode } from 'react';
 import type { CardPatch, TrelloCard } from '../../core/domain/types';
 import { callRpc, errorCode, errorMessage } from '../../core/messaging/client';
 import type { ProcessCatalog } from '../../core/storage/processes';
@@ -34,7 +34,7 @@ export interface DashboardCardProps {
 
 type DialogKind = 'due' | 'labels' | 'checklist' | 'attachments' | 'share' | 'comments' | null;
 
-export function DashboardCard({
+export const DashboardCard = memo(function DashboardCard({
   card,
   catalog,
   pinned = false,
@@ -693,4 +693,4 @@ export function DashboardCard({
       )}
     </>
   );
-}
+});

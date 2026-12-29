@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useRef, useSyncExternalStore } from 'react';
 
 export class Store<T> {
   private state: T;
@@ -21,6 +21,37 @@ export class Store<T> {
   };
 }
 
+export function shallowArrayEqual<T>(a: readonly T[], b: readonly T[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!Object.is(a[i], b[i])) return false;
+  }
+  return true;
+}
+
 export function useStore<T>(store: Store<T>): T {
   return useSyncExternalStore(store.subscribe, store.get, store.get);
+}
+
+export function useStoreSelector<T, S>(
+  store: Store<T>,
+  selector: (state: T) => S,
+  isEqual: (a: S, b: S) => boolean = Object.is,
+): S {
+  const ref = useRef<{ hasValue: boolean; value: S }>({
+    hasValue: false,
+    value: undefined as unknown as S,
+  });
+
+  const getSnapshot = () => {
+    const next = selector(store.get());
+    if (ref.current.hasValue && isEqual(ref.current.value, next)) {
+      return ref.current.value;
+    }
+    ref.current = { hasValue: true, value: next };
+    return next;
+  };
+
+  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
 }

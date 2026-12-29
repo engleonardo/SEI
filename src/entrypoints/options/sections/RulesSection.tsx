@@ -77,6 +77,10 @@ export function RulesSection({
   const queue = useRef<Promise<void>>(Promise.resolve());
   const saveSeq = useRef(0);
   const pendingSaves = useRef(0);
+  const rulesRef = useRef<Rule[]>([]);
+  const textSaveTimer = useRef<number | null>(null);
+  const textSaveDirty = useRef(false);
+  const mountedRef = useRef(true);
   const hasUnassignedRules = rules.some((rule) => !rule.boardId);
 
   const loadLastRun = useCallback(async () => {
@@ -246,9 +250,11 @@ export function RulesSection({
     setSyncing(true);
     try {
       // Termina de salvar o que está pendente antes de comparar com o remoto.
+      flushTextSave();
       await queue.current;
       const result = await callRpc('sync:config', { force: true });
       const fresh = await callRpc('rules:list', undefined);
+      rulesRef.current = fresh;
       setRules(fresh);
       notify({
         kind: 'success',
@@ -265,7 +271,62 @@ export function RulesSection({
     }
   };
 
+  useEffect(() => {
+    rulesRef.current = rules;
+  }, [rules]);
+
+  const clearPendingTextSave = useCallback(() => {
+    if (textSaveTimer.current !== null) {
+      window.clearTimeout(textSaveTimer.current);
+      textSaveTimer.current = null;
+    }
+    if (textSaveDirty.current) {
+      textSaveDirty.current = false;
+      pendingSaves.current = Math.max(0, pendingSaves.current - 1);
+    }
+  }, []);
+
+  const flushTextSave = useCallback(
+    (notifyOnError = true) => {
+      if (textSaveTimer.current !== null) {
+        window.clearTimeout(textSaveTimer.current);
+        textSaveTimer.current = null;
+      }
+      if (!textSaveDirty.current) return;
+      textSaveDirty.current = false;
+      const payload = rulesRef.current;
+      const seq = ++saveSeq.current;
+      if (mountedRef.current) setSaveState('saving');
+      queue.current = queue.current
+        .then(async () => {
+          await callRpc('rules:save', { rules: payload });
+        })
+        .then(() => {
+          pendingSaves.current = Math.max(0, pendingSaves.current - 1);
+          if (mountedRef.current && seq === saveSeq.current) setSaveState('saved');
+        })
+        .catch((cause) => {
+          pendingSaves.current = Math.max(0, pendingSaves.current - 1);
+          if (mountedRef.current && seq === saveSeq.current) setSaveState('error');
+          if (notifyOnError && mountedRef.current) {
+            notify({ kind: 'error', text: errorMessage(cause) });
+          }
+        });
+    },
+    [notify],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      flushTextSave(false);
+    };
+  }, [flushTextSave]);
+
   const persist = (next: Rule[], message?: string) => {
+    clearPendingTextSave();
+    rulesRef.current = next;
     setRules(next);
     const seq = ++saveSeq.current;
     pendingSaves.current += 1;
@@ -275,33 +336,50 @@ export function RulesSection({
         await callRpc('rules:save', { rules: next });
       })
       .then(() => {
-        pendingSaves.current -= 1;
+        pendingSaves.current = Math.max(0, pendingSaves.current - 1);
         if (seq === saveSeq.current) setSaveState('saved');
         if (message) notify({ kind: 'success', text: message });
       })
       .catch((cause) => {
-        pendingSaves.current -= 1;
+        pendingSaves.current = Math.max(0, pendingSaves.current - 1);
         if (seq === saveSeq.current) setSaveState('error');
         notify({ kind: 'error', text: errorMessage(cause) });
       });
   };
 
+  const persistDebounced = (next: Rule[]) => {
+    rulesRef.current = next;
+    setRules(next);
+    if (!textSaveDirty.current) {
+      textSaveDirty.current = true;
+      pendingSaves.current += 1;
+    }
+    setSaveState('saving');
+    if (textSaveTimer.current !== null) window.clearTimeout(textSaveTimer.current);
+    textSaveTimer.current = window.setTimeout(() => {
+      textSaveTimer.current = null;
+      flushTextSave();
+    }, 450);
+  };
+
   const saveNow = () => {
+    clearPendingTextSave();
+    const payload = rulesRef.current;
     const seq = ++saveSeq.current;
     pendingSaves.current += 1;
     setSaveState('saving');
     queue.current = queue.current
       .then(async () => {
-        await callRpc('rules:save', { rules });
+        await callRpc('rules:save', { rules: payload });
       })
       .then(() => {
-        pendingSaves.current -= 1;
+        pendingSaves.current = Math.max(0, pendingSaves.current - 1);
         if (seq !== saveSeq.current) return;
         setSaveState('saved');
         notify({ kind: 'success', text: 'Regras salvas.' });
       })
       .catch((cause) => {
-        pendingSaves.current -= 1;
+        pendingSaves.current = Math.max(0, pendingSaves.current - 1);
         if (seq === saveSeq.current) setSaveState('error');
         notify({ kind: 'error', text: errorMessage(cause) });
       });
@@ -368,6 +446,8 @@ export function RulesSection({
     setImporting(true);
     try {
       // Garante que nenhuma edição pendente sobrescreva a importação.
+      if (mode === 'merge') flushTextSave();
+      else clearPendingTextSave();
       await queue.current;
       const current = await callRpc('rules:list', undefined);
       const base = mode === 'merge' ? current : [];
@@ -414,9 +494,10 @@ export function RulesSection({
     void commitImport(imported, 'merge');
   };
 
-  const updateRule = (ruleId: string, patch: Partial<Rule>) => {
-    const next = rules.map((rule) => (rule.id === ruleId ? { ...rule, ...patch } : rule));
-    persist(next);
+  const updateRule = (ruleId: string, patch: Partial<Rule>, debounced = false) => {
+    const next = rulesRef.current.map((rule) => (rule.id === ruleId ? { ...rule, ...patch } : rule));
+    if (debounced) persistDebounced(next);
+    else persist(next);
   };
 
   const assignRuleBoard = (rule: Rule, boardId: string) => {
@@ -442,15 +523,21 @@ export function RulesSection({
     }
   };
 
-  const updateAction = (ruleId: string, index: number, patch: Partial<RuleAction>) => {
-    const next = rules.map((rule) => {
+  const updateAction = (
+    ruleId: string,
+    index: number,
+    patch: Partial<RuleAction>,
+    debounced = false,
+  ) => {
+    const next = rulesRef.current.map((rule) => {
       if (rule.id !== ruleId) return rule;
       const actions = rule.actions.map((action, actionIndex) =>
         actionIndex === index ? { ...action, ...patch } : action,
       );
       return { ...rule, actions };
     });
-    persist(next);
+    if (debounced) persistDebounced(next);
+    else persist(next);
   };
 
   const addAction = (rule: Rule) => {
@@ -1055,7 +1142,7 @@ export function RulesSection({
                     <input
                       className="sfo-input sfo-rule__name"
                       value={rule.name}
-                      onChange={(event) => updateRule(rule.id, { name: event.target.value })}
+                      onChange={(event) => updateRule(rule.id, { name: event.target.value }, true)}
                       aria-label="Nome da regra"
                       placeholder="Nome da regra"
                     />
@@ -1588,7 +1675,9 @@ export function RulesSection({
                             <textarea
                               className="sfo-input sfo-rule__comment"
                               value={action.text ?? ''}
-                              onChange={(event) => updateAction(rule.id, index, { text: event.target.value })}
+                              onChange={(event) =>
+                                updateAction(rule.id, index, { text: event.target.value }, true)
+                              }
                               rows={2}
                               maxLength={4000}
                               placeholder="Ex.: Cartão movido em {data}. Processo {processo}."
@@ -1615,7 +1704,7 @@ export function RulesSection({
                               <div className="sfo-rule__editor">
                                 <DescriptionEditor
                                   value={action.text ?? ''}
-                                  onChange={(text) => updateAction(rule.id, index, { text })}
+                                  onChange={(text) => updateAction(rule.id, index, { text }, true)}
                                   ariaLabel="Texto da descrição aplicado pela regra"
                                   placeholder="Texto que será aplicado na descrição. Aceita {processo}, {data}, {hora}, {lista}, {quadro} e {regra}."
                                 />
@@ -1648,7 +1737,7 @@ export function RulesSection({
                                 className="sfo-input"
                                 value={action.text ?? ''}
                                 onChange={(event) =>
-                                  updateAction(rule.id, index, { text: event.target.value })
+                                  updateAction(rule.id, index, { text: event.target.value }, true)
                                 }
                                 maxLength={1000}
                                 placeholder="Ex.: [URGENTE] ou {processo} — {cartao}"

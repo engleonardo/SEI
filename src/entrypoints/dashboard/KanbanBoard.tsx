@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import { useBoardColors } from '../../ui/board-colors';
 import {
   DndContext,
@@ -91,7 +91,7 @@ function boardIdFromGroup(group: CardGroup): string {
   return index >= 0 ? group.key.slice(0, index) : '';
 }
 
-function KanbanCard({
+const KanbanCard = memo(function KanbanCard({
   card,
   group,
   catalog,
@@ -150,9 +150,9 @@ function KanbanCard({
       />
     </div>
   );
-}
+});
 
-function KanbanColumn({
+const KanbanColumn = memo(function KanbanColumn({
   group,
   index,
   total,
@@ -330,7 +330,7 @@ function KanbanColumn({
       )}
     </section>
   );
-}
+});
 
 function NewListFooter({ onCreate }: { onCreate: (name: string) => Promise<void> }) {
   const [open, setOpen] = useState(false);

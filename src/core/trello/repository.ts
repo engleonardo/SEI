@@ -68,10 +68,16 @@ import {
   cacheGet,
   cacheGetOrSet,
   cacheSet,
-  cacheUpdate,
 } from './cache';
+import {
+  invalidateAllCardCaches,
+  invalidateCardBadges,
+  patchCardInCaches,
+  removeCardFromCaches,
+} from './card-cache';
 import { TrelloClient, TrelloError, type TrelloCredentials } from './client';
 import { toCard, toCards } from './normalize';
+import { collectRuleRunDiff } from './rule-diff';
 
 const CARD_FIELDS =
   'id,name,desc,shortUrl,start,due,dueComplete,idBoard,idList,idChecklists,labels,dateLastActivity,badges';
@@ -719,7 +725,7 @@ export class TrelloRepository {
     });
     await mergeSyncSnapshot([created]);
     await this.rememberProcessCards([created]);
-    await this.patchCardInCaches(created);
+    await patchCardInCaches(created);
 
     return created;
   }
@@ -772,7 +778,7 @@ export class TrelloRepository {
     if (event) updated = await this.runRules(updated, event);
     await mergeSyncSnapshot([updated]);
     await this.rememberProcessCards([updated]);
-    await this.patchCardInCaches(updated, current.idBoard);
+    await patchCardInCaches(updated, current.idBoard);
     return updated;
   }
 
@@ -1299,16 +1305,14 @@ export class TrelloRepository {
 
         applied += 1;
         touched.push(result.card);
-        this.collectRuleRunDiff(
-          card,
-          result.card,
+        collectRuleRunDiff(card, result.card, {
           moves,
           labels,
           dates,
           completes,
           descriptions,
           names,
-        );
+        });
       } catch {
         // Uma falha isolada não interrompe a aplicação nas demais cartões.
         failed += 1;
@@ -1317,7 +1321,7 @@ export class TrelloRepository {
 
     if (touched.length > 0) {
       await Promise.all(
-        touched.map((card) => this.patchCardInCaches(card, undefined, { invalidateSearch: false })),
+        touched.map((card) => patchCardInCaches(card, undefined, { invalidateSearch: false })),
       );
       await this.rememberProcessCards(touched);
       await cacheDeleteByPrefix('search:');
@@ -1447,7 +1451,7 @@ export class TrelloRepository {
 
     if (touched.length > 0) {
       await Promise.all(
-        touched.map((card) => this.patchCardInCaches(card, undefined, { invalidateSearch: false })),
+        touched.map((card) => patchCardInCaches(card, undefined, { invalidateSearch: false })),
       );
       await this.rememberProcessCards(touched);
       await cacheDeleteByPrefix('search:');
@@ -1456,77 +1460,6 @@ export class TrelloRepository {
     await recordRuleApplications(counts, 'auto');
     await pushRuleLog(log);
     return { applied, failedProcesses: Array.from(failed) };
-  }
-
-  private collectRuleRunDiff(
-    before: TrelloCard,
-    after: TrelloCard,
-    moves: RuleRunMove[],
-    labels: RuleRunLabel[],
-    dates: RuleRunDate[],
-    completes: RuleRunComplete[],
-    descriptions: RuleRunText[],
-    names: RuleRunText[],
-  ): void {
-    if (after.idList !== before.idList) {
-      moves.push({
-        cardId: after.id,
-        cardName: before.name,
-        fromListId: before.idList,
-        toListId: after.idList,
-      });
-    }
-
-    const beforeLabels = new Set(before.labels.map((label) => label.id));
-    const afterLabels = new Set(after.labels.map((label) => label.id));
-    for (const label of afterLabels) {
-      if (!beforeLabels.has(label)) {
-        labels.push({ cardId: after.id, cardName: before.name, labelId: label, added: true });
-      }
-    }
-    for (const label of beforeLabels) {
-      if (!afterLabels.has(label)) {
-        labels.push({ cardId: after.id, cardName: before.name, labelId: label, added: false });
-      }
-    }
-
-    if ((before.start ?? null) !== (after.start ?? null) || (before.due ?? null) !== (after.due ?? null)) {
-      dates.push({
-        cardId: after.id,
-        cardName: before.name,
-        previousStart: before.start,
-        previousDue: before.due,
-        start: after.start,
-        due: after.due,
-      });
-    }
-
-    if (before.dueComplete !== after.dueComplete) {
-      completes.push({
-        cardId: after.id,
-        cardName: before.name,
-        previous: before.dueComplete,
-        value: after.dueComplete,
-      });
-    }
-
-    if ((before.description ?? '') !== (after.description ?? '')) {
-      descriptions.push({
-        cardId: after.id,
-        cardName: before.name,
-        previous: before.description ?? '',
-        next: after.description ?? '',
-      });
-    }
-
-    if (before.name !== after.name) {
-      names.push({
-        cardId: after.id,
-        cardName: before.name,
-        previous: before.name,
-        next: after.name,
-      });
-    }
   }
 
   /**
@@ -1642,7 +1575,7 @@ export class TrelloRepository {
     }
 
     if (reverted > 0) {
-      await this.invalidateCardCaches();
+      await invalidateAllCardCaches();
       if (touched.length > 0) await this.rememberProcessCards(touched);
     }
     if (touched.length > 0) await mergeSyncSnapshot(touched);
@@ -1667,7 +1600,7 @@ export class TrelloRepository {
       boardId = undefined;
     }
     await this.client.delete(`/cards/${cardId}`);
-    await this.removeCardFromCaches(cardId, boardId);
+    await removeCardFromCaches(cardId, boardId);
     await forgetCards([cardId]);
     if (links.length > 0) await this.forgetCardFromAllProcesses(cardId, links);
   }
@@ -1700,7 +1633,7 @@ export class TrelloRepository {
     if (linkedCards.length > 0) {
       await Promise.all(
         linkedCards.map((card) =>
-          this.patchCardInCaches(card, undefined, { invalidateSearch: false }),
+          patchCardInCaches(card, undefined, { invalidateSearch: false }),
         ),
       );
       await cacheDeleteByPrefix('search:');
@@ -1751,7 +1684,7 @@ export class TrelloRepository {
     if (linkedCards.length > 0) {
       await Promise.all(
         linkedCards.map((card) =>
-          this.patchCardInCaches(card, undefined, { invalidateSearch: false }),
+          patchCardInCaches(card, undefined, { invalidateSearch: false }),
         ),
       );
       await cacheDeleteByPrefix('search:');
@@ -1771,7 +1704,7 @@ export class TrelloRepository {
     await mergeSyncSnapshot([updated]);
     await this.forgetCardFromProcess(cardId, processNumber);
     await this.rememberProcessCards([updated]);
-    await this.patchCardInCaches(updated);
+    await patchCardInCaches(updated);
     return updated;
   }
 
@@ -1839,7 +1772,7 @@ export class TrelloRepository {
     await this.client.post(`/cards/${cardId}/idLabels`, { value: labelId });
     const card = await this.getCard(cardId, true);
     await mergeSyncSnapshot([card]);
-    await this.patchCardInCaches(card);
+    await patchCardInCaches(card);
     return card;
   }
 
@@ -1847,7 +1780,7 @@ export class TrelloRepository {
     await this.client.delete(`/cards/${cardId}/idLabels/${labelId}`);
     const card = await this.getCard(cardId, true);
     await mergeSyncSnapshot([card]);
-    await this.patchCardInCaches(card);
+    await patchCardInCaches(card);
     return card;
   }
 
@@ -1863,7 +1796,7 @@ export class TrelloRepository {
       url,
       name: name?.trim() || undefined,
     });
-    await this.invalidateCardBadges(cardId);
+    await invalidateCardBadges(cardId);
     return attachment;
   }
 
@@ -1878,13 +1811,13 @@ export class TrelloRepository {
       name,
       mimeType,
     });
-    await this.invalidateCardBadges(cardId);
+    await invalidateCardBadges(cardId);
     return attachment;
   }
 
   async deleteAttachment(cardId: string, attachmentId: string): Promise<void> {
     await this.client.delete(`/cards/${cardId}/attachments/${attachmentId}`);
-    await this.invalidateCardBadges(cardId);
+    await invalidateCardBadges(cardId);
   }
 
   async copyCard(cardId: string, listId: string): Promise<TrelloCard> {
@@ -1966,7 +1899,7 @@ export class TrelloRepository {
       });
       updated += 1;
     }
-    if (updated > 0) await this.invalidateCardCaches();
+    if (updated > 0) await invalidateAllCardCaches();
     return updated;
   }
 
@@ -2041,7 +1974,7 @@ export class TrelloRepository {
       name: name.trim() || 'Checklist',
       pos: 'bottom',
     });
-    await Promise.all([this.invalidateCardBadges(cardId), cacheDelete(`checklists:${cardId}`)]);
+    await Promise.all([invalidateCardBadges(cardId), cacheDelete(`checklists:${cardId}`)]);
     return this.getChecklists(cardId, true);
   }
 
@@ -2084,11 +2017,11 @@ export class TrelloRepository {
         } catch {
           // melhor esforço: o erro original é o que importa para o usuário
         }
-        await Promise.all([this.invalidateCardBadges(cardId), cacheDelete(`checklists:${cardId}`)]);
+        await Promise.all([invalidateCardBadges(cardId), cacheDelete(`checklists:${cardId}`)]);
         throw cause;
       }
     }
-    await Promise.all([this.invalidateCardBadges(cardId), cacheDelete(`checklists:${cardId}`)]);
+    await Promise.all([invalidateCardBadges(cardId), cacheDelete(`checklists:${cardId}`)]);
     return this.getChecklists(cardId, true);
   }
 
@@ -2146,7 +2079,7 @@ export class TrelloRepository {
         avatarUrl?: string | null;
       } | null;
     }>(`/cards/${cardId}/actions/comments`, { text: clean });
-    await this.invalidateCardBadges(cardId);
+    await invalidateCardBadges(cardId);
     return {
       id: action?.id ?? `comment_${Date.now().toString(36)}`,
       date: action?.date ?? new Date().toISOString(),
@@ -2174,7 +2107,7 @@ export class TrelloRepository {
     if (typeof patch.pos === 'number' && Number.isFinite(patch.pos)) body.pos = patch.pos;
     if (Object.keys(body).length === 0) return;
     await this.client.put(`/cards/${cardId}/checkItem/${checkItemId}`, body);
-    await Promise.all([this.invalidateCardBadges(cardId), cacheDelete(`checklists:${cardId}`)]);
+    await Promise.all([invalidateCardBadges(cardId), cacheDelete(`checklists:${cardId}`)]);
   }
 
   async deleteCheckItem(checklistId: string, checkItemId: string): Promise<void> {
@@ -2198,91 +2131,6 @@ export class TrelloRepository {
       fullName: me.fullName ?? me.username,
       boardCount: boards.length,
     };
-  }
-
-  private async patchCardInCaches(
-    card: TrelloCard,
-    previousBoardId?: string,
-    options?: { invalidateSearch?: boolean },
-  ): Promise<void> {
-    const tasks: Promise<unknown>[] = [
-      cacheSet(`card:${card.id}`, card),
-      cacheUpdate<TrelloCard[]>(`boardcards:${card.idBoard}`, (cards) => {
-        const index = cards.findIndex((item) => item.id === card.id);
-        if (index === -1) return [...cards, card];
-        const next = [...cards];
-        next[index] = card;
-        return next;
-      }),
-      cacheUpdate<TrelloCard[]>('all-linked', (cards) => {
-        const index = cards.findIndex((item) => item.id === card.id);
-        if (card.links.length === 0) {
-          return index === -1 ? cards : cards.filter((item) => item.id !== card.id);
-        }
-        if (index === -1) return [...cards, card];
-        const next = [...cards];
-        next[index] = card;
-        return next;
-      }),
-    ];
-    if (previousBoardId && previousBoardId !== card.idBoard) {
-      tasks.push(
-        cacheUpdate<TrelloCard[]>(`boardcards:${previousBoardId}`, (cards) => {
-          const next = cards.filter((item) => item.id !== card.id);
-          return next.length === cards.length ? cards : next;
-        }),
-      );
-    }
-    if (options?.invalidateSearch !== false) {
-      tasks.push(cacheDeleteByPrefix('search:'));
-    }
-    await Promise.all(tasks);
-  }
-
-  private async removeCardFromCaches(cardId: string, boardId?: string): Promise<void> {
-    const tasks: Promise<unknown>[] = [
-      cacheDelete(`card:${cardId}`),
-      cacheDelete(`checklists:${cardId}`),
-      cacheUpdate<TrelloCard[]>('all-linked', (cards) => {
-        const next = cards.filter((item) => item.id !== cardId);
-        return next.length === cards.length ? cards : next;
-      }),
-    ];
-    if (boardId) {
-      tasks.push(
-        cacheDelete(`boardmeta:${boardId}`),
-        cacheUpdate<TrelloCard[]>(`boardcards:${boardId}`, (cards) => {
-          const next = cards.filter((item) => item.id !== cardId);
-          return next.length === cards.length ? cards : next;
-        }),
-        cacheDeleteByPrefix('search:'),
-      );
-    } else {
-      tasks.push(cacheDeleteByPrefixes(['boardcards:', 'boardmeta:', 'search:']));
-    }
-    await Promise.all(tasks);
-  }
-
-  private async invalidateCardBadges(cardId: string): Promise<void> {
-    const cached = await cacheGet<TrelloCard>(`card:${cardId}`, Number.POSITIVE_INFINITY);
-    await Promise.all([
-      cacheDelete(`card:${cardId}`),
-      cacheDeleteByPrefixes([
-        'all-linked',
-        cached?.idBoard ? `boardcards:${cached.idBoard}` : 'boardcards:',
-      ]),
-    ]);
-  }
-
-  private async invalidateCardCaches(): Promise<void> {
-    await cacheDeleteByPrefixes([
-      'card:',
-      'all-linked',
-      'boardcards:',
-      'boardmeta:',
-      'search:',
-      'checklists:',
-    ]);
   }
 
   /**

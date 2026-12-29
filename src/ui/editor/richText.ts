@@ -1,5 +1,5 @@
 import DOMPurify from 'dompurify';
-import { marked } from 'marked';
+import { Marked, marked } from 'marked';
 import TurndownService from 'turndown';
 import { gfm } from 'turndown-plugin-gfm';
 
@@ -84,6 +84,56 @@ function escapeText(value: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+const viewMarked = new Marked({
+  gfm: true,
+  breaks: true,
+  async: false,
+});
+
+viewMarked.use({
+  renderer: {
+    html: () => '',
+    link({ href, title, tokens }) {
+      const text = this.parser.parseInline(tokens);
+      const safeTitle = title ? ` title="${escapeText(title)}"` : '';
+      const safeHref = href ? escapeText(href) : '';
+      return `<a href="${safeHref}"${safeTitle} target="_blank" rel="noreferrer noopener">${text}</a>`;
+    },
+  },
+});
+
+const MAX_MARKDOWN_CACHE = 500;
+const safeMarkdownCache = new Map<string, string>();
+
+/**
+ * Markdown do Trello -> HTML seguro para visualização em cartões.
+ * HTML bruto fica desativado e links abrem em nova aba com `noreferrer noopener`.
+ */
+export function markdownToSafeHtml(markdown: string): string {
+  const input = markdown ?? '';
+  const cached = safeMarkdownCache.get(input);
+  if (cached !== undefined) {
+    safeMarkdownCache.delete(input);
+    safeMarkdownCache.set(input, cached);
+    return cached;
+  }
+
+  const parsed = viewMarked.parse(input, { async: false }) as string;
+  const sanitized = DOMPurify.sanitize(parsed, {
+    ALLOWED_TAGS,
+    ALLOWED_ATTR: ALLOWED_ATTRIBUTES,
+    ADD_ATTR: ['target', 'rel'],
+    ALLOW_DATA_ATTR: false,
+  });
+
+  if (safeMarkdownCache.size >= MAX_MARKDOWN_CACHE) {
+    const oldestKey = safeMarkdownCache.keys().next().value;
+    if (oldestKey !== undefined) safeMarkdownCache.delete(oldestKey);
+  }
+  safeMarkdownCache.set(input, sanitized);
+  return sanitized;
 }
 
 /**

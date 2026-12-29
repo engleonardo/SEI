@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Icon } from '../icons';
 import { classNames } from '../utils';
-import { useStore } from '../store';
+import { useStoreSelector } from '../store';
 import { CreateCardDialog } from '../components/CreateCardDialog';
 import { LinkCardsDialog } from '../components/LinkCardsDialog';
 import { Modal } from '../components/Modal';
@@ -13,9 +13,15 @@ export interface RowActionProps {
   highlight?: boolean;
 }
 
-export function RowAction({ processNumber, specification, highlight = false }: RowActionProps) {
-  const state = useStore(listStore);
-  const cards = state.cards.filter((card) => card.links.includes(processNumber));
+export const RowAction = memo(function RowAction({
+  processNumber,
+  specification,
+  highlight = false,
+}: RowActionProps) {
+  const cardCount = useStoreSelector(
+    listStore,
+    (state) => state.cardsByProcess.get(processNumber)?.length ?? 0,
+  );
   const [menuOpen, setMenuOpen] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [showLink, setShowLink] = useState(false);
@@ -26,23 +32,23 @@ export function RowAction({ processNumber, specification, highlight = false }: R
         type="button"
         className={classNames(
           'sf-row-action',
-          cards.length > 0 && 'sf-row-action--active',
+          cardCount > 0 && 'sf-row-action--active',
           highlight && 'sf-row-action--highlight',
         )}
         onClick={() => setMenuOpen(true)}
         aria-label={
-          cards.length > 0
-            ? `${cards.length} cartão(ões) vinculado(s). Abrir ações do processo`
+          cardCount > 0
+            ? `${cardCount} cartão(ões) vinculado(s). Abrir ações do processo`
             : `Adicionar cartão ao processo ${processNumber}`
         }
         title={
-          cards.length > 0
-            ? `${cards.length} cartão(ões) vinculado(s) · ${specification || processNumber}`
+          cardCount > 0
+            ? `${cardCount} cartão(ões) vinculado(s) · ${specification || processNumber}`
             : `Adicionar cartão ao processo ${processNumber}`
         }
       >
-        <Icon name={cards.length > 0 ? 'columns' : 'plus'} size={12} />
-        {cards.length > 0 && <span className="sf-row-action__count">{cards.length}</span>}
+        <Icon name={cardCount > 0 ? 'columns' : 'plus'} size={12} />
+        {cardCount > 0 && <span className="sf-row-action__count">{cardCount}</span>}
       </button>
 
       {menuOpen && (
@@ -94,9 +100,9 @@ export function RowAction({ processNumber, specification, highlight = false }: R
               <Icon name="refresh" size={15} />
               Atualizar cartões
             </button>
-            {cards.length > 0 && (
+            {cardCount > 0 && (
               <p className="sf-hint" style={{ margin: '4px 0 0' }}>
-                Este processo tem {cards.length} cartão(ões) vinculado(s). Eles aparecem logo abaixo
+                Este processo tem {cardCount} cartão(ões) vinculado(s). Eles aparecem logo abaixo
                 da linha.
               </p>
             )}
@@ -122,4 +128,4 @@ export function RowAction({ processNumber, specification, highlight = false }: R
       )}
     </>
   );
-}
+});

@@ -12,7 +12,7 @@ import { matchesProcess } from '../filters';
 import { ListToolbar } from './ListToolbar';
 import { ProcessRowCards } from './ProcessRowCards';
 import { RowAction } from './RowAction';
-import { listStore, loadList, setRowCounts } from './store';
+import { EMPTY_CARDS, listStore, loadList, setRowCounts } from './store';
 
 const FOCUS_COOLDOWN_MS = 15_000;
 
@@ -96,6 +96,7 @@ function collectRows(): SeiProcessRow[] {
 
 export class ListManager {
   private entries = new Map<HTMLTableRowElement, RowEntry>();
+  private entryByCardRow = new Map<HTMLTableRowElement, RowEntry>();
   private toolbarRoot: Root | null = null;
   private toolbarHost: HTMLDivElement | null = null;
   private observer: MutationObserver | null = null;
@@ -249,6 +250,7 @@ export class ListManager {
       delete entry.row.dataset.seiFlowOriginalDisplay;
     }
     this.entries.clear();
+    this.entryByCardRow.clear();
     this.restoreTable();
 
     this.toolbarRoot?.unmount();
@@ -510,6 +512,7 @@ export class ListManager {
         entry.spacerRow.remove();
         this.restoreCardShell(entry);
         this.restoreRow(row);
+        this.entryByCardRow.delete(entry.cardRow);
         this.entries.delete(row);
       }
     }
@@ -560,6 +563,7 @@ export class ListManager {
       existing.cardRow.remove();
       existing.spacerRow.remove();
       this.restoreCardShell(existing);
+      this.entryByCardRow.delete(existing.cardRow);
       this.entries.delete(info.row);
     }
 
@@ -615,7 +619,7 @@ export class ListManager {
     spacerRow.appendChild(spacerCell);
     cardRow.insertAdjacentElement('afterend', spacerRow);
 
-    this.entries.set(info.row, {
+    const entry: RowEntry = {
       row: info.row,
       anchor: info.anchor,
       processNumber: info.processNumber,
@@ -628,7 +632,9 @@ export class ListManager {
       cardContainer: card.container,
       cardRoot: null,
       spacerRow,
-    });
+    };
+    this.entries.set(info.row, entry);
+    this.entryByCardRow.set(cardRow, entry);
   }
 
   private sync(): void {
@@ -636,8 +642,9 @@ export class ListManager {
     let visibleRows = 0;
     let visibleCards = 0;
 
-    for (const entry of this.entries.values()) {
-      const cards = state.cards.filter((card) => card.links.includes(entry.processNumber));
+    // Fase 1: calcula visibilidade e atualiza destaque/filtro de todas as linhas.
+    const items = Array.from(this.entries.values(), (entry) => {
+      const cards = state.cardsByProcess.get(entry.processNumber) ?? EMPTY_CARDS;
       const visible = matchesProcess(
         {
           processNumber: entry.processNumber,
@@ -670,7 +677,19 @@ export class ListManager {
       }
 
       this.applyFilter(entry.row, visible);
-      const rowVisible = window.getComputedStyle(entry.row).display !== 'none';
+      return { entry, cards, visible, highlight, rowVisible: false };
+    });
+
+    // Fase 2: agrupa leituras de estilo computado sem intercalar com escritas de DOM.
+    for (const item of items) {
+      if (!item.visible) continue;
+      item.rowVisible = window.getComputedStyle(item.entry.row).display !== 'none';
+    }
+
+    // Fase 3: aplica escritas de DOM e separa candidatas para montagem preguiçosa.
+    const mountCandidates: RowEntry[] = [];
+    for (const item of items) {
+      const { entry, cards, visible, highlight, rowVisible } = item;
       if (visible && rowVisible) {
         visibleRows += 1;
         visibleCards += cards.length;
@@ -683,18 +702,34 @@ export class ListManager {
 
       if (cards.length > 0) {
         if (!entry.cardRoot && shouldShowCards) {
-          const rect = entry.cardRow.getBoundingClientRect();
-          const nearViewport = rect.top < window.innerHeight + 300 && rect.bottom > -300;
-          if (!this.cardObserver || nearViewport) {
-            this.mountCardsForRow(entry.cardRow);
-          } else {
-            this.cardObserver.observe(entry.cardRow);
-          }
+          mountCandidates.push(entry);
         }
       } else if (entry.cardRoot) {
         entry.cardRoot.unmount();
         entry.cardRoot = null;
         this.cardObserver?.unobserve(entry.cardRow);
+      }
+    }
+
+    // Fase 4: lê geometria em lote e monta/observa os cartões visíveis.
+    if (mountCandidates.length > 0) {
+      if (!this.cardObserver) {
+        for (const entry of mountCandidates) {
+          this.mountCardsForRow(entry.cardRow);
+        }
+      } else {
+        const viewportHeight = window.innerHeight;
+        const rects = mountCandidates.map((entry) => entry.cardRow.getBoundingClientRect());
+        for (let index = 0; index < mountCandidates.length; index += 1) {
+          const entry = mountCandidates[index]!;
+          const rect = rects[index]!;
+          const nearViewport = rect.top < viewportHeight + 300 && rect.bottom > -300;
+          if (nearViewport) {
+            this.mountCardsForRow(entry.cardRow);
+          } else {
+            this.cardObserver.observe(entry.cardRow);
+          }
+        }
       }
     }
 
@@ -706,11 +741,9 @@ export class ListManager {
   }
 
   private mountCardsForRow(cardRow: HTMLTableRowElement): void {
-    const entry = Array.from(this.entries.values()).find((item) => item.cardRow === cardRow);
+    const entry = this.entryByCardRow.get(cardRow);
     if (!entry || entry.cardRoot || cardRow.style.display === 'none') return;
-    const cards = listStore.get().cards.filter((card) =>
-      card.links.includes(entry.processNumber),
-    );
+    const cards = listStore.get().cardsByProcess.get(entry.processNumber) ?? EMPTY_CARDS;
     if (cards.length === 0) return;
     this.cardObserver?.unobserve(cardRow);
     entry.cardRoot = mountReact(
