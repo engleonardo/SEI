@@ -73,7 +73,7 @@ export function AttachmentsDialog({
 
   const refreshCard = async () => {
     try {
-      const updated = await callRpc('trello:card', { cardId: card.id });
+      const updated = await callRpc('trello:card', { cardId: card.id, fresh: true });
       if (updated) onChanged?.(updated);
     } catch {
       // o diálogo continua funcional mesmo sem atualizar o cartão pai

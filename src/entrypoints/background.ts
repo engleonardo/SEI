@@ -65,6 +65,8 @@ const SYNC_MUTATION_RPCS = new Set([
   'trello:link-cards-bulk',
   'trello:unlink-card',
   'trello:create-label',
+  'trello:update-label',
+  'trello:delete-label',
   'trello:add-label',
   'trello:remove-label',
   'trello:create-checklist',
@@ -72,9 +74,18 @@ const SYNC_MUTATION_RPCS = new Set([
   'trello:update-check-item',
   'trello:delete-check-item',
   'trello:delete-checklist',
+  'trello:apply-checklist-template',
+  'trello:add-comment',
+  'trello:add-attachment-url',
+  'trello:delete-attachment',
+  'trello:copy-card',
+  'trello:mirror-card',
+  'trello:copy-board',
+  'trello:create-board',
+  'trello:rename-board',
   'trello:create-list',
   'trello:rename-list',
-  'processes:upsert',
+  'trello:update-list',
   'rules:save',
   'rules:apply-now',
   'rules:undo',
@@ -188,8 +199,15 @@ export default defineBackground(() => {
     if (!isRpcRequest(message)) return false;
     handleRpc(message)
       .then((response) => {
-        if (response.ok && sender.tab && SYNC_MUTATION_RPCS.has(message.rpc)) {
-          void markSyncChanged();
+        if (response.ok && sender.tab) {
+          if (SYNC_MUTATION_RPCS.has(message.rpc)) {
+            void markSyncChanged();
+          } else if (message.rpc === 'processes:upsert') {
+            const data = response.data as { updated?: number; rulesApplied?: number } | undefined;
+            if ((data?.updated ?? 0) > 0 || (data?.rulesApplied ?? 0) > 0) {
+              void markSyncChanged();
+            }
+          }
         }
         sendResponse(response);
       })

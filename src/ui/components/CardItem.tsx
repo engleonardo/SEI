@@ -130,7 +130,7 @@ export function CardItem({
   const refresh = async () => {
     setBusy(true);
     try {
-      const updated = await callRpc('trello:card', { cardId: card.id });
+      const updated = await callRpc('trello:card', { cardId: card.id, fresh: true });
       onChanged(updated);
     } catch (cause) {
       if (errorCode(cause) === 'not_found') {

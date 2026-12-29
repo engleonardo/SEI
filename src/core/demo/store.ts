@@ -304,6 +304,7 @@ export async function demoCreateCard(input: {
   listId?: string;
   start?: string | null;
   due?: string | null;
+  labelIds?: string[];
 }): Promise<TrelloCard> {
   const data = await getDemoData();
   const list =
@@ -316,6 +317,7 @@ export async function demoCreateCard(input: {
     idList: list.id,
     description: input.description,
     process: input.processNumber,
+    labels: input.labelIds,
     start: input.start ?? null,
     due: input.due ?? null,
   });

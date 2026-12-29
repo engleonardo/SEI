@@ -70,7 +70,7 @@ export function ChecklistDialog({
 
   const refreshCard = async () => {
     try {
-      const updated = await callRpc('trello:card', { cardId: card.id });
+      const updated = await callRpc('trello:card', { cardId: card.id, fresh: true });
       if (updated) onChanged(updated);
     } catch {
       // o painel continua funcional mesmo se o cartão não puder ser atualizado

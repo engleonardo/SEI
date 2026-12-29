@@ -113,4 +113,92 @@ describe('TrelloClient', () => {
     await expect(Promise.all([first, second])).resolves.toEqual([{ ok: true }, { ok: true }]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it('renova Bearer uma única vez em 401 e repete a requisição com novo token', async () => {
+    let token = 'expired-token';
+    const onUnauthorized = vi.fn(async () => {
+      token = 'fresh-token';
+      return true;
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('unauthorized', { status: 401 }))
+      .mockResolvedValueOnce(new Response('{"ok":true}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new TrelloClient(async () => ({ accessToken: token }), { onUnauthorized });
+    await expect(client.get('/members/me')).resolves.toEqual({ ok: true });
+
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect((fetchMock.mock.calls[0]?.[1] as RequestInit).headers).toMatchObject({
+      Authorization: 'Bearer expired-token',
+    });
+    expect((fetchMock.mock.calls[1]?.[1] as RequestInit).headers).toMatchObject({
+      Authorization: 'Bearer fresh-token',
+    });
+  });
+
+  it('não entra em loop se o 401 persistir após renovar Bearer', async () => {
+    const onUnauthorized = vi.fn(async () => true);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('unauthorized', { status: 401 }))
+      .mockResolvedValueOnce(new Response('still unauthorized', { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new TrelloClient(async () => ({ accessToken: 'token' }), { onUnauthorized });
+    await expect(client.get('/members/me')).rejects.toMatchObject({ code: 'auth' });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('não repete em 401 quando onUnauthorized retorna false', async () => {
+    const onUnauthorized = vi.fn(async () => false);
+    const fetchMock = vi.fn().mockResolvedValue(new Response('unauthorized', { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new TrelloClient(async () => ({ accessToken: 'expired' }), { onUnauthorized });
+    await expect(client.get('/members/me')).rejects.toMatchObject({ code: 'auth' });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('não chama onUnauthorized em 401 com key/token manual', async () => {
+    const onUnauthorized = vi.fn(async () => true);
+    const fetchMock = vi.fn().mockResolvedValue(new Response('unauthorized', { status: 401 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new TrelloClient(credentials, { onUnauthorized });
+    await expect(client.get('/members/me')).rejects.toMatchObject({ code: 'auth' });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('renova Bearer uma única vez em 401 no postMultipart', async () => {
+    let token = 'old';
+    const onUnauthorized = vi.fn(async () => {
+      token = 'new';
+      return true;
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response('unauthorized', { status: 401 }))
+      .mockResolvedValueOnce(new Response('{"id":"att-1"}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = new TrelloClient(async () => ({ accessToken: token }), { onUnauthorized });
+    const result = await client.postMultipart('/cards/1/attachments', {
+      bytes: new Uint8Array([1, 2, 3]),
+      name: 'doc.pdf',
+      mimeType: 'application/pdf',
+    });
+
+    expect(result).toEqual({ id: 'att-1' });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect((fetchMock.mock.calls[1]?.[1] as RequestInit).headers).toMatchObject({
+      Authorization: 'Bearer new',
+    });
+  });
 });

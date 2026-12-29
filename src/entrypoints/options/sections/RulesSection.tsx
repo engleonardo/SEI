@@ -194,6 +194,8 @@ export function RulesSection({
         focused instanceof HTMLTextAreaElement ||
         focused instanceof HTMLInputElement ||
         focused instanceof HTMLSelectElement ||
+        (focused instanceof HTMLElement &&
+          (focused.isContentEditable || Boolean(focused.closest('[contenteditable="true"]')))) ||
         pendingSaves.current > 0
       ) {
         return;

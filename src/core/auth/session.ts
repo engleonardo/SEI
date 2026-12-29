@@ -33,7 +33,7 @@ export interface AuthStatus {
   error?: string;
 }
 
-const SESSION_KEY = 'sei-flow:oauth:v1';
+export const SESSION_KEY = 'sei-flow:oauth:v1';
 const PENDING_KEY = 'sei-flow:oauth-pending:v1';
 
 function isRecord(value: unknown): value is Record<string, unknown> {

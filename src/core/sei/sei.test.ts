@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { detectPageKind, detectSeiVersion } from './detect';
+import { detectPageKind, detectSeiVersion, looksLikeSeiUrl } from './detect';
 import { findProcessNumber, findProcessSpecification } from './process-number';
 import { findCommandBar, findProcessRows, parseTooltip } from './rows';
 
@@ -72,5 +72,25 @@ describe('SEI process list', () => {
       processType: 'Processo Administrativo',
     });
     expect(parseTooltip(null)).toEqual({ specification: '', processType: '' });
+  });
+});
+
+describe('looksLikeSeiUrl', () => {
+  it('reconhece domínios, caminhos e parâmetros típicos do SEI', () => {
+    expect(looksLikeSeiUrl('https://sei.exemplo.gov.br/')).toBe(true);
+    expect(looksLikeSeiUrl('https://sistemas.exemplo.gov.br/sei4/controlador.php')).toBe(true);
+    expect(looksLikeSeiUrl('https://sistemas.exemplo.gov.br/sip/login.php')).toBe(true);
+    expect(looksLikeSeiUrl('https://sistemas.exemplo.gov.br/web/sei/')).toBe(true);
+    expect(looksLikeSeiUrl('https://app.sei.exemplo.gov.br/index.php')).toBe(true);
+    expect(looksLikeSeiUrl('https://sistema.exemplo.gov.br/app.php?acao=procedimento_controlar')).toBe(true);
+    expect(looksLikeSeiUrl('https://sistema.exemplo.gov.br/app.php?infra_sistema=100000100')).toBe(true);
+  });
+
+  it('rejeita URLs comuns ou protocolos inválidos', () => {
+    expect(looksLikeSeiUrl('https://trello.com/b/123')).toBe(false);
+    expect(looksLikeSeiUrl('https://exemplo.gov.br/noticias')).toBe(false);
+    expect(looksLikeSeiUrl('chrome://extensions')).toBe(false);
+    expect(looksLikeSeiUrl('')).toBe(false);
+    expect(looksLikeSeiUrl(null)).toBe(false);
   });
 });

@@ -88,12 +88,19 @@ function authHeaders(credentials: TrelloCredentials): Record<string, string> {
   return credentials.accessToken ? { Authorization: `Bearer ${credentials.accessToken}` } : {};
 }
 
+export interface TrelloClientOptions {
+  /** Chamado uma única vez em HTTP 401 com Bearer para renovar o token OAuth. */
+  onUnauthorized?: () => Promise<boolean>;
+}
+
 export class TrelloClient {
   private readonly credentials: () => Promise<TrelloCredentials>;
+  private readonly onUnauthorized?: () => Promise<boolean>;
   private readonly inFlight = new Map<string, Promise<unknown>>();
 
-  constructor(credentials: () => Promise<TrelloCredentials>) {
+  constructor(credentials: () => Promise<TrelloCredentials>, options: TrelloClientOptions = {}) {
     this.credentials = credentials;
+    this.onUnauthorized = options.onUnauthorized;
   }
 
   get<T>(path: string, params: QueryParams = {}): Promise<T> {
@@ -119,13 +126,14 @@ export class TrelloClient {
 
   /**
    * Upload multipart (anexos). Não usa retry para não duplicar o arquivo no
-   * Trello caso a resposta se perca.
+   * Trello caso a resposta se perca (exceto um único retry após refresh OAuth
+   * em resposta HTTP 401).
    */
   async postMultipart<T>(
     path: string,
     file: { bytes: Uint8Array; name: string; mimeType: string },
   ): Promise<T> {
-    const credentials = await this.credentials();
+    let credentials = await this.credentials();
     if (!hasCredentials(credentials)) {
       throw new TrelloError(
         'not_configured',
@@ -133,41 +141,62 @@ export class TrelloClient {
       );
     }
 
-    const url = new URL(`${API_BASE}${path}`);
-    if (!credentials.accessToken) {
-      url.searchParams.set('key', credentials.key ?? '');
-      url.searchParams.set('token', credentials.token ?? '');
-    }
+    let authRetried = false;
 
-    const form = new FormData();
-    form.append('file', new Blob([file.bytes as BlobPart], { type: file.mimeType }), file.name);
-    form.append('name', file.name);
-    form.append('mimeType', file.mimeType);
+    while (true) {
+      const url = new URL(`${API_BASE}${path}`);
+      if (!credentials.accessToken) {
+        url.searchParams.set('key', credentials.key ?? '');
+        url.searchParams.set('token', credentials.token ?? '');
+      }
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 60_000);
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        body: form,
-        headers: authHeaders(credentials),
-        signal: controller.signal,
-        credentials: 'omit',
-      });
-      if (response.ok) {
-        const text = await response.text();
-        return (text ? JSON.parse(text) : undefined) as T;
+      const form = new FormData();
+      form.append('file', new Blob([file.bytes as BlobPart], { type: file.mimeType }), file.name);
+      form.append('name', file.name);
+      form.append('mimeType', file.mimeType);
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 60_000);
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          body: form,
+          headers: authHeaders(credentials),
+          signal: controller.signal,
+          credentials: 'omit',
+        });
+        if (response.ok) {
+          const text = await response.text();
+          return (text ? JSON.parse(text) : undefined) as T;
+        }
+        if (
+          response.status === 401 &&
+          credentials.accessToken &&
+          !authRetried &&
+          this.onUnauthorized
+        ) {
+          authRetried = true;
+          clearTimeout(timeout);
+          const refreshed = await this.onUnauthorized().catch(() => false);
+          if (refreshed) {
+            const next = await this.credentials();
+            if (next.accessToken) {
+              credentials = next;
+              continue;
+            }
+          }
+        }
+        const text = await response.text().catch(() => '');
+        throw errorFromResponse(response.status, text, response);
+      } catch (error) {
+        if (error instanceof TrelloError) throw error;
+        if (error instanceof DOMException && error.name === 'AbortError') {
+          throw new TrelloError('network', 'Tempo esgotado ao enviar o arquivo.');
+        }
+        throw new TrelloError('network', 'Falha de rede ao enviar o arquivo.');
+      } finally {
+        clearTimeout(timeout);
       }
-      const text = await response.text().catch(() => '');
-      throw errorFromResponse(response.status, text, response);
-    } catch (error) {
-      if (error instanceof TrelloError) throw error;
-      if (error instanceof DOMException && error.name === 'AbortError') {
-        throw new TrelloError('network', 'Tempo esgotado ao enviar o arquivo.');
-      }
-      throw new TrelloError('network', 'Falha de rede ao enviar o arquivo.');
-    } finally {
-      clearTimeout(timeout);
     }
   }
 
@@ -185,7 +214,7 @@ export class TrelloClient {
     params: QueryParams = {},
     body?: QueryParams,
   ): Promise<T> {
-    const credentials = await this.credentials();
+    let credentials = await this.credentials();
     if (!hasCredentials(credentials)) {
       throw new TrelloError(
         'not_configured',
@@ -194,6 +223,7 @@ export class TrelloClient {
     }
 
     let lastError: TrelloError | null = null;
+    let authRetried = false;
     // POST não é idempotente: repetir após timeout/5xx pode duplicar
     // comentários, checklists e cartões. Só repete quando o servidor recusou
     // explicitamente por rate limit.
@@ -250,6 +280,25 @@ export class TrelloClient {
             return JSON.parse(text) as T;
           } catch {
             return text as T;
+          }
+        }
+
+        if (
+          response.status === 401 &&
+          credentials.accessToken &&
+          !authRetried &&
+          this.onUnauthorized
+        ) {
+          authRetried = true;
+          clearTimeout(timeout);
+          const refreshed = await this.onUnauthorized().catch(() => false);
+          if (refreshed) {
+            const next = await this.credentials();
+            if (next.accessToken) {
+              credentials = next;
+              attempt -= 1;
+              continue;
+            }
           }
         }
 

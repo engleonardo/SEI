@@ -1,7 +1,7 @@
 import { browser } from 'wxt/browser';
 import type { Settings } from '../domain/types';
 
-const SETTINGS_KEY = 'sei-flow:settings:v1';
+export const SETTINGS_KEY = 'sei-flow:settings:v1';
 export const DEFAULT_SETTINGS: Settings = {
   appKey: '',
   appToken: '',

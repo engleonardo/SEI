@@ -1,5 +1,6 @@
 import { defineUnlistedScript } from 'wxt/utils/define-unlisted-script';
 import { detectPageKind } from '../core/sei/detect';
+import { looksLikeSeiUrl } from '../core/sei/url';
 import { startProcessContent } from '../core/sei/process-content';
 import { getSettings, watchSettings } from '../core/storage/settings';
 import { startListManager } from '../ui/list/manager';
@@ -17,9 +18,10 @@ export default defineUnlistedScript(() => {
   if (window.__seiFlowInjected) return;
   window.__seiFlowInjected = true;
 
+  let stopWatchSettings: (() => void) | null = null;
   // Mantém o tema sincronizado quando o usuário alterna no painel ou nas opções.
   try {
-    watchSettings((settings) => setThemePreference(settings.theme));
+    stopWatchSettings = watchSettings((settings) => setThemePreference(settings.theme));
   } catch {
     // segue com o tema carregado no boot
   }
@@ -28,6 +30,8 @@ export default defineUnlistedScript(() => {
   let mode: 'list' | 'content' | null = null;
   let destroyed = false;
   let booting = false;
+  let lastHref = location.href;
+  let urlWatchStopped = false;
 
   const start = (kind: 'process-list' | 'process-content') => {
     if (destroyed) return;
@@ -57,12 +61,21 @@ export default defineUnlistedScript(() => {
   };
 
   const restartIfNeeded = () => {
-    if (destroyed) return;
+    if (destroyed || location.href === lastHref) return;
+    lastHref = location.href;
     const kind = detectPageKind(document, location.href);
     if (kind === 'unknown') return;
     if (kind === 'process-list' && mode === 'list') return;
     if (kind === 'process-content' && mode === 'content') return;
     start(kind);
+  };
+
+  const stopUrlWatch = () => {
+    if (urlWatchStopped) return;
+    urlWatchStopped = true;
+    window.clearInterval(window.__seiFlowUrlTimer);
+    window.removeEventListener('popstate', restartIfNeeded);
+    window.removeEventListener('hashchange', restartIfNeeded);
   };
 
   void boot();
@@ -76,16 +89,26 @@ export default defineUnlistedScript(() => {
     void boot();
   }, 500);
 
-  window.setTimeout(() => window.clearInterval(retryTimer), 15_000);
+  const bootStopTimer = window.setTimeout(() => {
+    window.clearInterval(retryTimer);
+    if (!destroyed && mode === null && !looksLikeSeiUrl(location.href)) {
+      stopUrlWatch();
+    }
+  }, 15_000);
 
+  window.addEventListener('popstate', restartIfNeeded);
+  window.addEventListener('hashchange', restartIfNeeded);
   window.__seiFlowUrlTimer = window.setInterval(restartIfNeeded, 1_000);
 
   window.__seiFlowCleanup = () => {
     destroyed = true;
+    stopWatchSettings?.();
+    stopWatchSettings = null;
     cleanup?.();
     cleanup = null;
-    window.clearInterval(window.__seiFlowUrlTimer);
+    stopUrlWatch();
     window.clearInterval(retryTimer);
+    window.clearTimeout(bootStopTimer);
     delete window.__seiFlowInjected;
     delete window.__seiFlowCleanup;
     delete window.__seiFlowUrlTimer;

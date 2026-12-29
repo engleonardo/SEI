@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toCard } from './normalize';
 import type { TrelloCardApi } from '../domain/types';
 import type { TrelloClient } from './client';
-import { cacheGet, cacheSet } from './cache';
+import { cacheDelete, cacheDeleteByPrefix, cacheDeleteByPrefixes, cacheGet, cacheSet } from './cache';
 import { TrelloRepository } from './repository';
 
 const mocks = vi.hoisted(() => ({
@@ -145,8 +145,10 @@ vi.mock('./cache', () => ({
   cacheGetOrSet: (_key: string, _ttl: number, factory: () => Promise<unknown>) => factory(),
   cacheGet: vi.fn(async () => null),
   cacheSet: vi.fn(async () => undefined),
+  cacheUpdate: vi.fn(async () => false),
   cacheDelete: vi.fn(async () => undefined),
   cacheDeleteByPrefix: vi.fn(async () => undefined),
+  cacheDeleteByPrefixes: vi.fn(async () => undefined),
 }));
 
 const PROCESS = '11111.111111/2024-11';
@@ -1644,6 +1646,125 @@ describe('TrelloRepository', () => {
     const result = await repo.getCardsForProcess(PROCESS, true);
 
     expect(result.map((card) => card.id)).toContain('card-sec');
+  });
+
+  it('envia idLabels no POST /cards e dispara regra created condicionada a etiqueta', async () => {
+    mocks.rules = [
+      {
+        id: 'rule-label',
+        name: 'Prioritário',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'created', labelIds: ['label-urgente'] },
+        actions: [{ type: 'moveToTop' }],
+        requiresSeiLink: true,
+      },
+    ];
+    const client = fakeClient();
+    const createdWithLabel = rawCard({
+      id: 'card-lbl',
+      desc: `SEI ${PROCESS}`,
+      labels: [{ id: 'label-urgente', name: 'Urgente', color: 'red' }],
+    });
+    vi.mocked(client.post).mockResolvedValue(createdWithLabel);
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path.startsWith('/boards/board-1/labels')) {
+        return [{ id: 'label-urgente', name: 'Urgente', color: 'red' }] as never;
+      }
+      return createdWithLabel as never;
+    });
+    vi.mocked(client.put).mockResolvedValue({} as never);
+
+    const repo = repository(client);
+    await repo.createCard({
+      name: 'Com etiqueta',
+      processNumber: PROCESS,
+      labelIds: ['label-urgente', 'label-urgente'],
+    });
+
+    expect(client.post).toHaveBeenCalledWith(
+      '/cards',
+      expect.objectContaining({ idLabels: 'label-urgente' }),
+    );
+    expect(client.put).toHaveBeenCalledWith('/cards/card-lbl', { pos: 'top' });
+  });
+
+  it('grava em cache ao buscar getCard(id, true) e getChecklists(id, true)', async () => {
+    const client = fakeClient();
+    vi.mocked(cacheSet).mockClear();
+    vi.mocked(cacheDeleteByPrefix).mockClear();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/cards/card-1/checklists') {
+        return [{ id: 'ck-1', name: 'Itens', idCard: 'card-1', checkItems: [] }] as never;
+      }
+      return rawCard({ id: 'card-1' }) as never;
+    });
+
+    const repo = repository(client);
+    await repo.getCard('card-1', true);
+    expect(cacheSet).toHaveBeenCalledWith('card:card-1', expect.objectContaining({ id: 'card-1' }));
+
+    await repo.getChecklists('card-1', true);
+    expect(cacheSet).toHaveBeenCalledWith('checklists:card-1', [
+      { id: 'ck-1', name: 'Itens', idCard: 'card-1', checkItems: [] },
+    ]);
+    expect(cacheDeleteByPrefix).not.toHaveBeenCalledWith('checklists:card-1');
+  });
+
+  it('invalida o cache do cartão ao adicionar ou remover anexos', async () => {
+    const client = fakeClient() as TrelloClient & { postMultipart: ReturnType<typeof vi.fn> };
+    client.postMultipart = vi.fn().mockResolvedValue({ id: 'att-2', name: 'doc.pdf', url: 'https://x' });
+    vi.mocked(client.post).mockResolvedValue({ id: 'att-1', name: 'Link', url: 'https://exemplo.gov.br' } as never);
+    vi.mocked(client.delete).mockResolvedValue(undefined as never);
+    vi.mocked(cacheDelete).mockClear();
+    vi.mocked(cacheDeleteByPrefixes).mockClear();
+
+    const repo = repository(client);
+    await repo.addAttachmentUrl('card-1', 'https://exemplo.gov.br', 'Link');
+    await repo.addAttachmentFile('card-1', new Uint8Array([1, 2]), 'doc.pdf', 'application/pdf');
+    await repo.deleteAttachment('card-1', 'att-1');
+
+    expect(cacheDelete).toHaveBeenCalledWith('card:card-1');
+    expect(cacheDelete).toHaveBeenCalledTimes(3);
+    expect(cacheDeleteByPrefixes).toHaveBeenCalledTimes(3);
+  });
+
+  it('não invalida caches por cartão dentro do loop de applyRuleNow', async () => {
+    mocks.rules = [
+      {
+        id: 'rule-batch',
+        name: 'Marcar todos',
+        enabled: true,
+        boardId: 'board-1',
+        trigger: { type: 'completed' },
+        actions: [{ type: 'moveToTop' }],
+        requiresSeiLink: true,
+      },
+    ];
+    const cards = [
+      rawCard({ id: 'c1', desc: `SEI ${PROCESS}`, dueComplete: true }),
+      rawCard({ id: 'c2', desc: `SEI ${OTHER}`, dueComplete: true }),
+    ];
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }] as never;
+      if (path === '/boards/board-1/lists') return [{ id: 'list-1', name: 'Lista', pos: 1 }] as never;
+      if (path === '/boards/board-1/cards') return cards as never;
+      if (path === '/cards/c1') return cards[0] as never;
+      if (path === '/cards/c2') return cards[1] as never;
+      return [] as never;
+    });
+    vi.mocked(client.put).mockResolvedValue({} as never);
+    vi.mocked(cacheDeleteByPrefix).mockClear();
+    vi.mocked(cacheDeleteByPrefixes).mockClear();
+
+    const repo = repository(client);
+    const result = await repo.applyRuleNow('rule-batch');
+
+    expect(result.applied).toBe(2);
+    expect(cacheDeleteByPrefixes).not.toHaveBeenCalled();
+    expect(cacheDeleteByPrefix).toHaveBeenCalledTimes(1);
+    expect(cacheDeleteByPrefix).toHaveBeenCalledWith('search:');
   });
 });
 

@@ -224,7 +224,7 @@ export function CreateCardDialog({
     setBusy(true);
     setError(null);
     try {
-      let card = await callRpc('trello:create-card', {
+      const card = await callRpc('trello:create-card', {
         name: name.trim(),
         description,
         processNumber,
@@ -232,27 +232,10 @@ export function CreateCardDialog({
         listId,
         start: fromDateInputValue(start),
         due: fromDateInputValue(due),
+        labelIds: selectedLabels.map((label) => label.id),
       });
 
-      const failedLabels: string[] = [];
-      for (const label of selectedLabels) {
-        try {
-          card = await callRpc('trello:add-label', { cardId: card.id, labelId: label.id });
-        } catch {
-          failedLabels.push(label.name || label.id);
-        }
-      }
-
-      if (failedLabels.length > 0) {
-        // O cartão já existe: não deixe o usuário criar outro sem saber.
-        showToast(
-          `Cartão criado, mas não foi possível aplicar: ${failedLabels.join(', ')}.`,
-          'error',
-          7000,
-        );
-      } else {
-        showToast('Cartão criado no Trello.', 'success');
-      }
+      showToast('Cartão criado no Trello.', 'success');
       onCreated(card);
       onClose();
     } catch (cause) {

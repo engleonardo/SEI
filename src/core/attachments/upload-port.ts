@@ -1,5 +1,7 @@
 import { browser } from 'wxt/browser';
-import { loadTrelloCredentials } from '../auth/credentials';
+import { loadTrelloCredentials, refreshTrelloCredentials } from '../auth/credentials';
+import { markSyncChanged } from '../storage/sync-tick';
+import { TrelloClient } from '../trello/client';
 import { TrelloRepository } from '../trello/repository';
 
 const PORT_NAME = 'sei-flow-attachment';
@@ -40,7 +42,10 @@ function errorMessage(error: unknown): string {
  * runtime.sendMessage e não guarda o arquivo no storage.
  */
 export function registerAttachmentUploadPort(): void {
-  const repository = new TrelloRepository(loadTrelloCredentials);
+  const repository = new TrelloRepository(
+    loadTrelloCredentials,
+    new TrelloClient(loadTrelloCredentials, { onUnauthorized: refreshTrelloCredentials }),
+  );
 
   browser.runtime.onConnect.addListener((port) => {
     if (port.name !== PORT_NAME) return;
@@ -120,6 +125,7 @@ export function registerAttachmentUploadPort(): void {
             current.name,
             current.mimeType,
           );
+          void markSyncChanged();
           safePost({ type: 'done', attachment });
         } catch (error) {
           safePost({ type: 'error', message: errorMessage(error) });

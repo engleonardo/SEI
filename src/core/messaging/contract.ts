@@ -48,7 +48,7 @@ export interface RpcMap {
   'trello:lists': { payload: { boardId: string; fresh?: boolean }; result: TrelloList[] };
   'trello:update-list': { payload: { listId: string; pos: number }; result: TrelloList };
   'trello:board-cards': { payload: { boardId: string; fresh?: boolean }; result: TrelloCard[] };
-  'trello:card': { payload: { cardId: string }; result: TrelloCard };
+  'trello:card': { payload: { cardId: string; fresh?: boolean }; result: TrelloCard };
   'trello:cards-for-process': {
     payload: { processNumber: string; fresh?: boolean };
     result: TrelloCard[];
@@ -72,6 +72,7 @@ export interface RpcMap {
       listId?: string;
       start?: string | null;
       due?: string | null;
+      labelIds?: string[];
     };
     result: TrelloCard;
   };

@@ -1,5 +1,5 @@
-﻿import { browser } from 'wxt/browser';
-import { loadTrelloCredentials } from '../auth/credentials';
+import { browser } from 'wxt/browser';
+import { loadTrelloCredentials, refreshTrelloCredentials } from '../auth/credentials';
 import { defaultRules, type Rule } from '../domain/rules';
 import type { Settings } from '../domain/types';
 import { getRules, saveRules } from '../storage/rules';
@@ -20,9 +20,9 @@ import { TrelloClient } from '../trello/client';
  * Sincronização de configurações entre navegadores usando o próprio Trello.
  *
  * O JSON fica em um quadro privado chamado "SEI Flow - Configurações", em
- * cartões `config:0`, `config:1`... (descrição em chunks). Assim o mesmo
- * usuário vê as mesmas regras e destino em Chrome, Edge e Firefox, sem backend.
- * Nenhum token é sincronizado.
+ * cartões `config:0`, `config:1`... (descrição em chunks) e `seen:0`... para
+ * processos já vistos. Assim o mesmo usuário vê as mesmas regras e destino em
+ * Chrome, Edge e Firefox, sem backend. Nenhum token é sincronizado.
  */
 
 export const CONFIG_BOARD_NAME = 'SEI Flow - Configurações (não excluir)';
@@ -36,11 +36,17 @@ const LEGACY_CONFIG_BOARD_NAMES = [
 export const CONFIG_LIST_NAME = 'config';
 
 const CARD_PREFIX = 'config:';
+const SEEN_PREFIX = 'seen:';
 const CHUNK_SIZE = 10_000;
 const META_KEY = 'sei-flow:sync:config:v1';
 const DIRTY_KEY = 'sei-flow:sync:config-dirty:v1';
+const SEEN_DIRTY_KEY = 'sei-flow:sync:seen-dirty:v1';
 const BACKUP_KEY = 'sei-flow:sync:config-backup:v1';
 const MIN_INTERVAL_MS = 60_000;
+
+function createClient(): TrelloClient {
+  return new TrelloClient(loadTrelloCredentials, { onUnauthorized: refreshTrelloCredentials });
+}
 
 interface SyncMeta {
   boardId?: string;
@@ -72,8 +78,17 @@ interface RemoteConfig {
   rules: unknown;
   settings?: Partial<Settings>;
   templates?: unknown;
-  /** Processos já vistos em algum navegador (número para horário da ciência). */
+  /** Processos já vistos em formato legado (migrado automaticamente para `seen:*`). */
   seen?: Record<string, number>;
+}
+
+interface RemoteState {
+  boardId: string;
+  listId: string;
+  config: RemoteConfig | null;
+  configCards: CardLite[];
+  seenCards: CardLite[];
+  seen: Record<string, number>;
 }
 
 function normalizeSeen(value: unknown): Record<string, number> {
@@ -94,6 +109,16 @@ function mergeSeenMaps(
     if (!result[number] || at > result[number]) result[number] = at;
   }
   return result;
+}
+
+function seenMapsEqual(first: Record<string, number>, second: Record<string, number>): boolean {
+  const keysA = Object.keys(first);
+  const keysB = Object.keys(second);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (first[key] !== second[key]) return false;
+  }
+  return true;
 }
 
 export interface SyncResult {
@@ -139,6 +164,19 @@ async function markDirty(): Promise<void> {
 
 async function clearDirty(): Promise<void> {
   await browser.storage.local.remove(DIRTY_KEY);
+}
+
+async function readSeenDirty(): Promise<boolean> {
+  const stored = await browser.storage.local.get(SEEN_DIRTY_KEY);
+  return stored?.[SEEN_DIRTY_KEY] === true;
+}
+
+async function markSeenDirty(): Promise<void> {
+  await browser.storage.local.set({ [SEEN_DIRTY_KEY]: true });
+}
+
+async function clearSeenDirty(): Promise<void> {
+  await browser.storage.local.remove(SEEN_DIRTY_KEY);
 }
 
 async function findBoard(client: TrelloClient): Promise<BoardLite | null> {
@@ -228,9 +266,57 @@ function parseRemote(json: string): RemoteConfig | null {
   }
 }
 
-async function readRemote(
-  client: TrelloClient,
-): Promise<{ config: RemoteConfig; boardId: string; listId: string } | null> {
+function parseRemoteSeen(json: string): Record<string, number> {
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    if ('seen' in parsed) {
+      const value = (parsed as { seen?: unknown }).seen;
+      if (value && typeof value === 'object') return normalizeSeen(value);
+    }
+    return normalizeSeen(parsed);
+  } catch {
+    return {};
+  }
+}
+
+function splitCards(cards: CardLite[], listId: string): { configCards: CardLite[]; seenCards: CardLite[] } {
+  const inList = cards.filter((card) => card.idList === listId);
+  const configCards = inList
+    .filter((card) => card.name.startsWith(CARD_PREFIX))
+    .sort((a, b) => Number(a.name.slice(CARD_PREFIX.length)) - Number(b.name.slice(CARD_PREFIX.length)));
+  const seenCards = inList
+    .filter((card) => card.name.startsWith(SEEN_PREFIX))
+    .sort((a, b) => Number(a.name.slice(SEEN_PREFIX.length)) - Number(b.name.slice(SEEN_PREFIX.length)));
+  return { configCards, seenCards };
+}
+
+function buildRemoteState(boardId: string, listId: string, cards: CardLite[]): RemoteState {
+  const { configCards, seenCards } = splitCards(cards, listId);
+  const config =
+    configCards.length > 0 ? parseRemote(configCards.map((card) => card.desc).join('')) : null;
+  const seenFromCards =
+    seenCards.length > 0 ? parseRemoteSeen(seenCards.map((card) => card.desc).join('')) : {};
+  const seen = mergeSeenMaps(normalizeSeen(config?.seen), seenFromCards);
+  return { boardId, listId, config, configCards, seenCards, seen };
+}
+
+async function readRemoteState(client: TrelloClient): Promise<RemoteState | null> {
+  const meta = await readMeta();
+  // Caminho rápido: com boardId/listId já conhecidos, busca os cartões em 1 GET.
+  if (meta.boardId && meta.listId) {
+    try {
+      const cards = await client.get<CardLite[]>(`/boards/${meta.boardId}/cards`, {
+        fields: 'id,name,desc,idList',
+      });
+      if (Array.isArray(cards) && cards.some((card) => card.idList === meta.listId)) {
+        return buildRemoteState(meta.boardId, meta.listId, cards);
+      }
+    } catch {
+      // quadro removido/fechado: cai no lookup completo abaixo
+    }
+  }
+
   const board = await findBoard(client);
   if (!board) return null;
   const list = await findList(client, board.id);
@@ -239,47 +325,105 @@ async function readRemote(
   const cards = await client.get<CardLite[]>(`/boards/${board.id}/cards`, {
     fields: 'id,name,desc,idList',
   });
-  const chunks = (cards ?? [])
-    .filter((card) => card.idList === list.id && card.name.startsWith(CARD_PREFIX))
-    .sort((a, b) => Number(a.name.slice(CARD_PREFIX.length)) - Number(b.name.slice(CARD_PREFIX.length)));
-  if (chunks.length === 0) return null;
-
-  const config = parseRemote(chunks.map((card) => card.desc).join(''));
-  if (!config) return null;
-  return { config, boardId: board.id, listId: list.id };
+  return buildRemoteState(board.id, list.id, cards ?? []);
 }
 
-async function writeRemote(
+async function writeChunks(
   client: TrelloClient,
-  config: RemoteConfig,
-): Promise<{ boardId: string; listId: string }> {
-  const board = await ensureBoard(client);
-  const list = await ensureList(client, board.id);
-
-  const cards = await client.get<CardLite[]>(`/boards/${board.id}/cards`, {
-    fields: 'id,name,desc,idList',
-  });
-  const existing = (cards ?? []).filter(
-    (card) => card.idList === list.id && card.name.startsWith(CARD_PREFIX),
-  );
-  for (const card of existing) {
-    await client.delete(`/cards/${card.id}`);
-  }
-
-  const json = JSON.stringify(config);
+  listId: string,
+  prefix: string,
+  existingCards: CardLite[],
+  json: string,
+): Promise<void> {
   const chunks: string[] = [];
   for (let index = 0; index < json.length; index += CHUNK_SIZE) {
     chunks.push(json.slice(index, index + CHUNK_SIZE));
   }
-  for (const [index, chunk] of chunks.entries()) {
-    await client.post('/cards', {
-      name: `${CARD_PREFIX}${index}`,
-      desc: chunk,
-      idList: list.id,
-    });
+  if (chunks.length === 0) chunks.push('');
+
+  const byName = new Map<string, CardLite>();
+  const surplus: CardLite[] = [];
+  for (const card of existingCards) {
+    const rawIndex = card.name.slice(prefix.length);
+    const parsedIndex = Number(rawIndex);
+    const validIndex =
+      rawIndex !== '' &&
+      Number.isInteger(parsedIndex) &&
+      parsedIndex >= 0 &&
+      parsedIndex < chunks.length &&
+      card.name === `${prefix}${parsedIndex}`;
+    if (validIndex && !byName.has(card.name)) {
+      byName.set(card.name, card);
+    } else {
+      surplus.push(card);
+    }
   }
 
-  return { boardId: board.id, listId: list.id };
+  // Fase 1: atualiza in-place via PUT ou cria chunks novos antes de remover excedentes.
+  for (const [index, chunk] of chunks.entries()) {
+    const name = `${prefix}${index}`;
+    const existing = byName.get(name);
+    if (existing) {
+      if (existing.desc !== chunk || existing.name !== name) {
+        await client.put(`/cards/${existing.id}`, { name, desc: chunk });
+      }
+    } else {
+      await client.post('/cards', {
+        name,
+        desc: chunk,
+        idList: listId,
+      });
+    }
+  }
+
+  // Fase 2: remove chunks excedentes/duplicados somente após todas as gravações terem sucesso.
+  for (const card of surplus) {
+    await client.delete(`/cards/${card.id}`);
+  }
+}
+
+async function writeRemoteConfig(
+  client: TrelloClient,
+  config: RemoteConfig,
+  remote?: RemoteState | null,
+): Promise<{ boardId: string; listId: string; seenCards: CardLite[] }> {
+  let boardId: string;
+  let listId: string;
+  let configCards: CardLite[];
+  let seenCards: CardLite[];
+
+  if (remote) {
+    boardId = remote.boardId;
+    listId = remote.listId;
+    configCards = remote.configCards;
+    seenCards = remote.seenCards;
+  } else {
+    const board = await ensureBoard(client);
+    const list = await ensureList(client, board.id);
+    boardId = board.id;
+    listId = list.id;
+    const cards = await client.get<CardLite[]>(`/boards/${board.id}/cards`, {
+      fields: 'id,name,desc,idList',
+    });
+    const split = splitCards(cards ?? [], list.id);
+    configCards = split.configCards;
+    seenCards = split.seenCards;
+  }
+
+  // `seen` é sincronizado em cartões `seen:*` separados para manter `config:*` enxuto.
+  const { seen: _seen, ...configWithoutSeen } = config;
+  await writeChunks(client, listId, CARD_PREFIX, configCards, JSON.stringify(configWithoutSeen));
+  return { boardId, listId, seenCards };
+}
+
+async function writeRemoteSeen(
+  client: TrelloClient,
+  seen: Record<string, number>,
+  target: { listId: string; seenCards: CardLite[] },
+): Promise<void> {
+  if (Object.keys(seen).length === 0) return;
+  const payload = JSON.stringify({ v: 1, updatedAt: Date.now(), seen });
+  await writeChunks(client, target.listId, SEEN_PREFIX, target.seenCards, payload);
 }
 
 async function localSnapshot(): Promise<RemoteConfig> {
@@ -408,26 +552,35 @@ function nonEmptySettings(settings: Partial<Settings> | undefined): Partial<Sett
   return result;
 }
 
+async function applyRemoteSeen(remoteSeen: Record<string, number>): Promise<void> {
+  if (Object.keys(remoteSeen).length === 0) return;
+  await mergeSeenProcesses(remoteSeen);
+  const changed = await applySeenProcesses(remoteSeen);
+  if (changed) await markSyncChanged();
+}
+
 /**
  * Evita que um navegador novo (meta 0) empurre as regras padrão/sem modelos
  * por cima da configuração real. Na primeira gravação, regras e modelos vêm do
  * remoto; o destino local que o usuário acabou de salvar continua vencendo.
  */
-async function mergeSnapshotForPush(client: TrelloClient): Promise<RemoteConfig> {
+async function mergeSnapshotForPush(
+  client: TrelloClient,
+  existingRemote?: RemoteState | null,
+): Promise<{ snapshot: RemoteConfig; remote: RemoteState | null; mergedSeen: Record<string, number> }> {
   const meta = await readMeta();
-  const remote = await readRemote(client);
-  if (remote) {
+  const remote = existingRemote !== undefined ? existingRemote : await readRemoteState(client);
+  if (remote?.config) {
     await repairMissingRules(remote.config);
     await repairMissingTemplates(remote.config);
   }
   const snapshot = await localSnapshot();
-  const remoteSeen = normalizeSeen(remote?.config.seen);
-  if (Object.keys(remoteSeen).length > 0) {
-    await mergeSeenProcesses(remoteSeen);
-    await applySeenProcesses(remoteSeen);
+  const remoteSeen = remote?.seen ?? {};
+  await applyRemoteSeen(remoteSeen);
+  const mergedSeen = mergeSeenMaps(snapshot.seen ?? {}, remoteSeen);
+  if (meta.updatedAt !== 0 || !remote?.config) {
+    return { snapshot: { ...snapshot, seen: mergedSeen }, remote, mergedSeen };
   }
-  const seen = mergeSeenMaps(snapshot.seen ?? {}, remoteSeen);
-  if (meta.updatedAt !== 0 || !remote) return { ...snapshot, seen };
 
   const localRules = snapshot.rules;
   const remoteRules = remote.config.rules;
@@ -465,7 +618,7 @@ async function mergeSnapshotForPush(client: TrelloClient): Promise<RemoteConfig>
     rules: useRemoteRules ? remoteRules : snapshot.rules,
     settings: { ...remoteSettings, ...localSettings },
     templates: useRemoteTemplates ? remoteTemplates : snapshot.templates,
-    seen,
+    seen: mergedSeen,
   };
 
   if (useRemoteRules) await saveRules(remoteRules as Rule[]);
@@ -474,7 +627,7 @@ async function mergeSnapshotForPush(client: TrelloClient): Promise<RemoteConfig>
   // próximo push deste navegador não apagar a configuração real.
   await saveSettings(merged.settings ?? {});
   if (useRemoteRules || useRemoteTemplates) await markSyncChanged();
-  return merged;
+  return { snapshot: merged, remote, mergedSeen };
 }
 
 /**
@@ -524,22 +677,48 @@ async function applyRemote(config: RemoteConfig): Promise<void> {
   }
   const patch = nonEmptySettings(config.settings);
   if (Object.keys(patch).length > 0) await saveSettings(patch);
-  const remoteSeen = normalizeSeen(config.seen);
-  if (Object.keys(remoteSeen).length > 0) {
-    await mergeSeenProcesses(remoteSeen);
-    const changed = await applySeenProcesses(remoteSeen);
-    if (changed) await markSyncChanged();
-  }
+  await applyRemoteSeen(normalizeSeen(config.seen));
 }
 
 async function pushConfig(
   client: TrelloClient,
   mergeRemote = false,
+  existingRemote?: RemoteState | null,
 ): Promise<SyncResult> {
-  const snapshot = mergeRemote ? await mergeSnapshotForPush(client) : await localSnapshot();
-  const info = await writeRemote(client, snapshot);
+  let snapshot: RemoteConfig;
+  let remote: RemoteState | null;
+  let mergedSeen: Record<string, number>;
+
+  if (mergeRemote) {
+    const merged = await mergeSnapshotForPush(client, existingRemote);
+    snapshot = merged.snapshot;
+    remote = merged.remote;
+    mergedSeen = merged.mergedSeen;
+  } else {
+    remote = existingRemote ?? null;
+    snapshot = await localSnapshot();
+    mergedSeen = mergeSeenMaps(snapshot.seen ?? {}, remote?.seen ?? {});
+  }
+
+  const info = await writeRemoteConfig(client, snapshot, remote);
+  const seenDirty = await readSeenDirty();
+  const hasSeen = Object.keys(mergedSeen).length > 0;
+  const remoteSeen = remote?.seen ?? {};
+  const needsSeenWrite =
+    hasSeen &&
+    (seenDirty ||
+      !seenMapsEqual(mergedSeen, remoteSeen) ||
+      (info.seenCards.length === 0 && Object.keys(remoteSeen).length > 0));
+  if (needsSeenWrite) {
+    await writeRemoteSeen(client, mergedSeen, info);
+    await clearSeenDirty();
+  } else if (seenDirty && !hasSeen) {
+    await clearSeenDirty();
+  }
+
   await writeMeta({
-    ...info,
+    boardId: info.boardId,
+    listId: info.listId,
     updatedAt: snapshot.updatedAt,
     lastAttemptAt: Date.now(),
   });
@@ -567,7 +746,7 @@ export function pushConfigNow(): Promise<SyncResult> {
       const meta = await readMeta();
       return { pulled: false, pushed: false, skipped: true, updatedAt: meta.updatedAt };
     }
-    const client = new TrelloClient(loadTrelloCredentials);
+    const client = createClient();
     return pushConfig(client, true);
   });
 }
@@ -584,7 +763,7 @@ async function runSync(options: { force?: boolean } = {}): Promise<SyncResult> {
     return { pulled: false, pushed: false, skipped: true, updatedAt: meta.updatedAt };
   }
 
-  const client = new TrelloClient(loadTrelloCredentials);
+  const client = createClient();
   if (pendingPush) {
     // Mudança local ainda não enviada: envia antes de qualquer pull, mas sem
     // apagar regras/modelos que só existem no remoto (primeiro sync).
@@ -593,29 +772,32 @@ async function runSync(options: { force?: boolean } = {}): Promise<SyncResult> {
 
   const meta = await readMeta();
   const dirty = await readDirty();
+  const seenDirty = await readSeenDirty();
   const now = Date.now();
   if (dirty) return pushConfig(client, true);
-  if (!options.force && meta.lastAttemptAt && now - meta.lastAttemptAt < MIN_INTERVAL_MS) {
+  if (!options.force && !seenDirty && meta.lastAttemptAt && now - meta.lastAttemptAt < MIN_INTERVAL_MS) {
     return { pulled: false, pushed: false, skipped: true, updatedAt: meta.updatedAt };
   }
 
-  const remote = await readRemote(client);
-  if (remote) {
+  const remote = await readRemoteState(client);
+  if (remote?.config) {
     await repairMissingRules(remote.config);
     await repairMissingTemplates(remote.config);
   }
 
-  if (!remote) {
+  if (!remote || !remote.config) {
+    if (remote) await applyRemoteSeen(remote.seen);
     const snapshot = await localSnapshot();
     if (!isMeaningful(snapshot)) {
+      if (seenDirty) await clearSeenDirty();
       await writeMeta({ ...meta, lastAttemptAt: now });
       return { pulled: false, pushed: false, skipped: true, updatedAt: meta.updatedAt };
     }
-    const result = await pushConfig(client);
-    return result;
+    return pushConfig(client, false, remote);
   }
 
   const { config, boardId, listId } = remote;
+  await applyRemoteSeen(remote.seen);
 
   if (config.updatedAt > meta.updatedAt) {
     // Uma edição local pode ter acontecido durante a leitura do remoto. Nesse
@@ -624,13 +806,28 @@ async function runSync(options: { force?: boolean } = {}): Promise<SyncResult> {
       return { pulled: false, pushed: false, skipped: true, updatedAt: meta.updatedAt };
     }
     await applyRemote(config);
+    if (seenDirty) {
+      const mergedSeen = mergeSeenMaps(remote.seen, await getSeenProcesses());
+      if (Object.keys(mergedSeen).length > 0) {
+        await writeRemoteSeen(client, mergedSeen, remote);
+      }
+      await clearSeenDirty();
+    }
     await markSyncChanged();
     await writeMeta({ boardId, listId, updatedAt: config.updatedAt, lastAttemptAt: now });
     return { pulled: true, pushed: false, updatedAt: config.updatedAt };
   }
 
   if (meta.updatedAt > config.updatedAt) {
-    return pushConfig(client, true);
+    return pushConfig(client, true, remote);
+  }
+
+  if (seenDirty) {
+    const mergedSeen = mergeSeenMaps(remote.seen, await getSeenProcesses());
+    if (Object.keys(mergedSeen).length > 0) {
+      await writeRemoteSeen(client, mergedSeen, remote);
+    }
+    await clearSeenDirty();
   }
 
   await writeMeta({ boardId, listId, updatedAt: config.updatedAt, lastAttemptAt: now });
@@ -645,15 +842,15 @@ export function syncConfig(options: { force?: boolean } = {}): Promise<SyncResul
 let pushTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingPush = false;
 
-/** Agenda um push depois de mudanças em regras/destino (debounce). */
+/** Agenda um push depois de mudanças em processos vistos (debounce). */
 let seenPushTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
- * Envia apenas o mapa de processos vistos, preservando regras/modelos/destino
- * que outro navegador tenha gravado no remoto. Evita que abrir um processo
- * sobrescreva uma configuração mais nova de outro navegador.
+ * Envia apenas o mapa de processos vistos no cartão `seen:*`, preservando
+ * regras/modelos/destino em `config:*` sem alterar `config.updatedAt`.
  */
 export function queueSeenSync(): void {
+  void markSeenDirty().catch(() => undefined);
   if (seenPushTimer) clearTimeout(seenPushTimer);
   seenPushTimer = setTimeout(() => {
     seenPushTimer = null;
@@ -665,26 +862,28 @@ async function pushSeenConfigNow(): Promise<void> {
   return enqueue(async () => {
     const settings = await getSettings();
     if (settings.skipTrello) return;
-    const client = new TrelloClient(loadTrelloCredentials);
-    const remote = await readRemote(client);
-    if (!remote) return;
-    const remoteSeen = normalizeSeen(remote.config.seen);
-    if (Object.keys(remoteSeen).length > 0) {
-      await mergeSeenProcesses(remoteSeen);
-      await applySeenProcesses(remoteSeen);
+    const client = createClient();
+    const remote = await readRemoteState(client);
+    if (!remote) {
+      await clearSeenDirty();
+      return;
     }
+    await applyRemoteSeen(remote.seen);
     const localSeen = await getSeenProcesses();
-    const mergedSeen = mergeSeenMaps(remoteSeen, localSeen);
-    const next: RemoteConfig = {
-      ...remote.config,
-      updatedAt: Date.now(),
-      seen: mergedSeen,
-    };
-    const info = await writeRemote(client, next);
+    const mergedSeen = mergeSeenMaps(remote.seen, localSeen);
+    if (Object.keys(mergedSeen).length > 0) {
+      await writeRemoteSeen(client, mergedSeen, remote);
+    }
+    await clearSeenDirty();
     const meta = await readMeta();
     // Mantém o updatedAt local: este navegador ainda precisa puxar a configuração
     // remota (regras/destino/cores) na próxima sincronização, só a ciência foi enviada.
-    await writeMeta({ ...meta, ...info, lastAttemptAt: Date.now() });
+    await writeMeta({
+      ...meta,
+      boardId: remote.boardId,
+      listId: remote.listId,
+      lastAttemptAt: Date.now(),
+    });
   });
 }
 
@@ -707,16 +906,20 @@ export function queueConfigSync(options: { immediate?: boolean } = {}): void {
   }, 1_500);
 }
 
-/** Cancela um push pendente (usado no logout, antes de limpar os dados). */
+/** Cancela pushes pendentes (usado no logout, antes de limpar os dados). */
 export function cancelConfigSync(): void {
   pendingPush = false;
   if (pushTimer) {
     clearTimeout(pushTimer);
     pushTimer = null;
   }
+  if (seenPushTimer) {
+    clearTimeout(seenPushTimer);
+    seenPushTimer = null;
+  }
 }
 
 /** Esquece a última sincronização para o próximo login puxar do Trello. */
 export async function clearConfigSyncMeta(): Promise<void> {
-  await browser.storage.local.remove([META_KEY, DIRTY_KEY]);
+  await browser.storage.local.remove([META_KEY, DIRTY_KEY, SEEN_DIRTY_KEY]);
 }

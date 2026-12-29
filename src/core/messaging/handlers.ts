@@ -3,7 +3,7 @@ import { normalizeOrigin, originPermissionPattern } from '../storage/settings';
 import { injectSeiScript } from '../activation/inject';
 import { openDashboardTab } from '../extension/dashboard-tab';
 import type { RpcMap, RpcRequest, RpcResponse, RpcType } from './contract';
-import { TrelloError } from '../trello/client';
+import { TrelloClient, TrelloError } from '../trello/client';
 import { cacheClear } from '../trello/cache';
 import { TrelloRepository } from '../trello/repository';
 import {
@@ -56,12 +56,15 @@ import {
   restoreLocalConfig,
   syncConfig,
 } from '../sync/config';
-import { loadTrelloCredentials } from '../auth/credentials';
+import { loadTrelloCredentials, refreshTrelloCredentials } from '../auth/credentials';
 import { clearOAuthResult, readOAuthResult, startLoginTab, logout } from '../auth/oauth';
 import { readSession } from '../auth/session';
 import * as demo from '../demo/store';
 
-const repository = new TrelloRepository(loadTrelloCredentials);
+const repository = new TrelloRepository(
+  loadTrelloCredentials,
+  new TrelloClient(loadTrelloCredentials, { onUnauthorized: refreshTrelloCredentials }),
+);
 
 /**
  * Fecha o login: recupera o backup local (se houver) e puxa a configuração
@@ -543,7 +546,7 @@ const handlers = {
   'trello:lists': ({ boardId, fresh }) => repository.getLists(boardId, fresh),
   'trello:update-list': ({ listId, pos }) => repository.updateListPosition(listId, pos),
   'trello:board-cards': ({ boardId, fresh }) => repository.getBoardCards(boardId, fresh),
-  'trello:card': ({ cardId }) => repository.getCard(cardId),
+  'trello:card': ({ cardId, fresh }) => repository.getCard(cardId, fresh),
   'trello:cards-for-process': ({ processNumber, fresh }) =>
     repository.getCardsForProcess(processNumber, fresh),
   'trello:cards-for-process-cache': ({ processNumber }) => repository.getCachedCardsForProcess(processNumber),

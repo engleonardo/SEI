@@ -56,7 +56,7 @@ export function CommentsDialog({
       setComments((previous) => [...previous, comment]);
       setDraft('');
       if (onChanged) {
-        void callRpc('trello:card', { cardId: card.id })
+        void callRpc('trello:card', { cardId: card.id, fresh: true })
           .then(onChanged)
           .catch(() => undefined);
       }
