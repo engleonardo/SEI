@@ -580,3 +580,32 @@ test('kanban move cartão com o teclado', async ({ page }) => {
   );
   expect(undoCall?.payload?.patch?.idList).toBe('list-a');
 });
+
+test('kanban recolhe coluna, copia número do processo e abre Importar do SEI', async ({ page }) => {
+  await stubDashboard(page);
+  await openDashboard(page);
+
+  await expect(page.getByText('Cartão A')).toBeVisible();
+  await page.getByRole('button', { name: 'Visão em quadro (Kanban)' }).click();
+  await expect(page.getByRole('region', { name: 'Coluna Aguardando' })).toBeVisible();
+
+  // Subtítulo redundante do quadro fica oculto quando há apenas 1 quadro selecionado.
+  await expect(page.locator('.sdo-kanban-column__board')).toHaveCount(0);
+
+  // Botão de copiar aparece fora do link do processo.
+  await expect(
+    page.getByRole('button', { name: 'Copiar número do processo 11111.111111/2024-11' }),
+  ).toBeVisible();
+
+  // Recolhe e expande a coluna Concluído.
+  await page.getByRole('button', { name: 'Recolher coluna Concluído' }).click();
+  await expect(page.getByRole('button', { name: 'Expandir coluna Concluído' })).toBeVisible();
+  await page.getByRole('button', { name: 'Expandir coluna Concluído' }).click();
+  await expect(page.getByRole('button', { name: 'Recolher coluna Concluído' })).toBeVisible();
+
+  // Abre modal de importação em massa pelo topo do Painel.
+  await page.getByRole('button', { name: 'Importar do SEI' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('Importar processos do SEI')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Fechar' }).click();
+});

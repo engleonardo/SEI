@@ -1,0 +1,18 @@
+{
+  "version": "1.9.1",
+  "releaseDate": "2026-12-29",
+  "changelogUrl": "https://github.com/engleonardo/SEI/releases",
+  "manualUrl": "https://engleonardo.github.io/SEI/manual/",
+  "stores": {
+    "chrome": "https://chromewebstore.google.com/detail/sei-flow/kamlahkgnhciaakkjgihpocbndeogkbo",
+    "firefox": "https://addons.mozilla.org/firefox/addon/sei-flow/",
+    "edge": "https://microsoftedge.microsoft.com/addons/detail/sei-flow/oldelgnhidfmocoiliehmmckbimnlpfk"
+  },
+  "highlights": [
+    "Importação em massa de processos do SEI para criar cartões no Trello com filtros por marcador, atribuição, tipo e seleção na tabela.",
+    "Botão de copiar número do processo ao lado do protocolo no Painel e no SEI.",
+    "Botão de excluir movido para o lado direito do rodapé dos cartões.",
+    "Colunas recolhíveis e paginação gradual (Mostrar mais) no Kanban.",
+    "Filtros por atribuição e marcador do SEI no Painel, além de regras automáticas colapsáveis."
+  ]
+}

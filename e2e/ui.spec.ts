@@ -281,15 +281,23 @@ test('processo aberto mostra o painel completo', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Vincular cartões' })).toBeVisible();
   await expect(page.locator('.sf-process-panel .sf-markdown--roomy').first()).toBeVisible();
 
-  // Desvincular/excluir ficam numa linha própria, abaixo das demais ações.
+  // Desvincular/excluir ficam numa linha própria, alinhados à direita.
   const processActions = page.locator('.sf-process-panel .sf-card__footer-actions').first();
   const processDanger = page.locator('.sf-process-panel .sf-card__footer-danger-row').first();
+  const processDeleteBtn = processDanger.getByRole('button', { name: 'Excluir cartão' });
   await expect(processDanger).toBeVisible();
   const actionsBox = await processActions.boundingBox();
   const dangerBox = await processDanger.boundingBox();
+  const deleteBtnBox = await processDeleteBtn.boundingBox();
   expect(Boolean(actionsBox && dangerBox && dangerBox.y > actionsBox.y + 2)).toBe(true);
   expect(
-    Boolean(actionsBox && dangerBox && dangerBox.x <= actionsBox.x + 8),
+    Boolean(
+      actionsBox &&
+        dangerBox &&
+        deleteBtnBox &&
+        deleteBtnBox.x > actionsBox.x + 8 &&
+        deleteBtnBox.x + deleteBtnBox.width >= dangerBox.x + dangerBox.width - 8,
+    ),
   ).toBe(true);
 
   // Etiqueta clicável aplica filtro dentro do painel do processo.

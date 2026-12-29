@@ -17,6 +17,11 @@ import { looksLikeSeiUrl } from '../core/sei/detect';
 import { registerAttachmentUploadPort } from '../core/attachments/upload-port';
 import { handleOAuthCallbackMessage } from '../core/auth/oauth';
 import { syncConfig } from '../core/sync/config';
+import {
+  checkForRemoteUpdate,
+  recordFreshInstall,
+  recordInstalledUpdate,
+} from '../core/updates/checker';
 
 async function maybeInject(tabId: number, url: string): Promise<void> {
   if (tabId < 0 || !url) return;
@@ -40,11 +45,15 @@ async function injectIntoOpenTabs(): Promise<void> {
   }
 }
 
-async function onInstalled(details: { reason: string }): Promise<void> {
+async function onInstalled(details: { reason: string; previousVersion?: string }): Promise<void> {
   await getSettings();
   await setupAlarms();
   await clearBadge();
-  if (details.reason === 'install') {
+  const manifestVersion = browser.runtime.getManifest().version;
+  if (details.reason === 'update') {
+    await recordInstalledUpdate(details.previousVersion, manifestVersion);
+  } else if (details.reason === 'install') {
+    await recordFreshInstall(manifestVersion);
     // Primeiro acesso: abre as opções para o guia de primeiros passos.
     try {
       await browser.runtime.openOptionsPage();
@@ -56,6 +65,7 @@ async function onInstalled(details: { reason: string }): Promise<void> {
 
 const CONFIG_ALARM = 'sei-flow:config-sync';
 const RULES_DUE_ALARM = 'sei-flow:rules-due-check';
+const UPDATE_CHECK_ALARM = 'sei-flow:update-check';
 
 /** Alterações feitas dentro do SEI avisam o painel para recarregar. */
 const SYNC_MUTATION_RPCS = new Set([
@@ -98,6 +108,7 @@ async function setupAlarms(): Promise<void> {
     await browser.alarms.clear('sei-flow:due-check').catch(() => false);
     await browser.alarms.create(CONFIG_ALARM, { periodInMinutes: 30 });
     await browser.alarms.create(RULES_DUE_ALARM, { periodInMinutes: 15 });
+    await browser.alarms.create(UPDATE_CHECK_ALARM, { periodInMinutes: 1440 });
   } catch (error) {
     console.debug('[SEI Flow] Falha ao criar alarmes.', error);
   }
@@ -134,7 +145,7 @@ export default defineBackground(() => {
   registerAttachmentUploadPort();
 
   browser.runtime.onInstalled.addListener((details) => {
-    void onInstalled(details as { reason: string });
+    void onInstalled(details as { reason: string; previousVersion?: string });
   });
 
   browser.runtime.onStartup.addListener(() => {
@@ -151,6 +162,10 @@ export default defineBackground(() => {
     }
     if (alarm.name === RULES_DUE_ALARM) {
       void runScheduledDueRules().catch(() => undefined);
+      return;
+    }
+    if (alarm.name === UPDATE_CHECK_ALARM) {
+      void checkForRemoteUpdate().catch(() => undefined);
     }
   });
 

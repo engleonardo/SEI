@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { detectPageKind, detectSeiVersion, looksLikeSeiUrl } from './detect';
 import { findProcessNumber, findProcessSpecification } from './process-number';
-import { findCommandBar, findProcessRows, parseRowMetadata, parseTooltip } from './rows';
+import { findCommandBar, findProcessRows, isRowChecked, parseRowMetadata, parseTooltip } from './rows';
 
 function fixture(name: string): Document {
   const path = join(process.cwd(), 'src', 'test', 'fixtures', name);
@@ -93,6 +93,20 @@ describe('SEI process list', () => {
       assignee: 'usuario.exemplo',
       markers: ['Prioritário', 'Contrato'],
     });
+  });
+
+  it('detecta checkbox marcado na linha do SEI ignorando nós do SEI Flow', () => {
+    const doc = new DOMParser().parseFromString(
+      `<table>
+        <tr id="checked"><td><input type="checkbox" checked /></td></tr>
+        <tr id="unchecked"><td><input type="checkbox" /></td></tr>
+        <tr id="ignored"><td><div data-sei-flow="true"><input type="checkbox" checked /></div></td></tr>
+      </table>`,
+      'text/html',
+    );
+    expect(isRowChecked(doc.querySelector('#checked') as HTMLTableRowElement)).toBe(true);
+    expect(isRowChecked(doc.querySelector('#unchecked') as HTMLTableRowElement)).toBe(false);
+    expect(isRowChecked(doc.querySelector('#ignored') as HTMLTableRowElement)).toBe(false);
   });
 });
 

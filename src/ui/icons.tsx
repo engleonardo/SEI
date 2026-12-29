@@ -38,6 +38,8 @@ export type IconName =
   | 'undo'
   | 'paperclip'
   | 'grip'
+  | 'collapse'
+  | 'expand'
   | 'info';
 
 const paths: Record<IconName, ReactNode> = {
@@ -225,6 +227,20 @@ const paths: Record<IconName, ReactNode> = {
     </>
   ),
   moon: <path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" />,
+  collapse: (
+    <>
+      <path d="M4 5v14" />
+      <path d="M20 12H9" />
+      <path d="M13 8l-4 4 4 4" />
+    </>
+  ),
+  expand: (
+    <>
+      <path d="M4 5v14" />
+      <path d="M9 12h11" />
+      <path d="M16 8l4 4-4 4" />
+    </>
+  ),
   info: (
     <>
       <circle cx="12" cy="12" r="9" />

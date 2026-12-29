@@ -35,6 +35,8 @@ export interface DashboardFiltersProps {
   lists: ListFilterOption[];
   labels: LabelFilterOption[];
   types: TypeFilterOption[];
+  assignees?: TypeFilterOption[];
+  markers?: TypeFilterOption[];
   visibleCount: number;
   totalCount: number;
   lastVisit: number;
@@ -52,6 +54,8 @@ export function DashboardFilters({
   lists,
   labels,
   types,
+  assignees = [],
+  markers = [],
   visibleCount,
   totalCount,
   lastVisit,
@@ -205,6 +209,42 @@ export function DashboardFilters({
               </option>
             ))}
             <option value="__none__">Sem tipo informado</option>
+          </select>
+        </label>
+
+        <label className="sdo-field" htmlFor="sdo-sei-assignee">
+          <span>Atribuição no SEI</span>
+          <select
+            id="sdo-sei-assignee"
+            className="sfo-select"
+            value={filters.seiAssignee}
+            onChange={(event) => onChange({ seiAssignee: event.target.value })}
+          >
+            <option value="">Todas as atribuições</option>
+            {assignees.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label} ({item.count})
+              </option>
+            ))}
+            <option value="__none__">Sem atribuição</option>
+          </select>
+        </label>
+
+        <label className="sdo-field" htmlFor="sdo-sei-marker">
+          <span>Marcador no SEI</span>
+          <select
+            id="sdo-sei-marker"
+            className="sfo-select"
+            value={filters.seiMarker}
+            onChange={(event) => onChange({ seiMarker: event.target.value })}
+          >
+            <option value="">Todos os marcadores</option>
+            {markers.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label} ({item.count})
+              </option>
+            ))}
+            <option value="__none__">Sem marcador</option>
           </select>
         </label>
 

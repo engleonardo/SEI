@@ -43,6 +43,13 @@ import {
   listChecklistTemplates,
   saveChecklistTemplate,
 } from '../storage/checklist-templates';
+import {
+  checkForRemoteUpdate,
+  dismissRemoteUpdate,
+  getUpdateStatus,
+  markWhatsNewSeen,
+  requestBrowserUpdateCheck,
+} from '../updates/checker';
 import { clearSyncSnapshot } from '../storage/sync';
 import { markSyncChanged } from '../storage/sync-tick';
 import { setOptionsTarget } from '../storage/options-target';
@@ -770,6 +777,20 @@ const handlers = {
     );
     return run;
   },
+
+  'updates:status': () => getUpdateStatus(),
+
+  'updates:check': async (payload) => {
+    const [status, browserCheck] = await Promise.all([
+      checkForRemoteUpdate({ force: payload?.force }),
+      requestBrowserUpdateCheck(),
+    ]);
+    return { ...status, browserCheck };
+  },
+
+  'updates:mark-seen': ({ version }) => markWhatsNewSeen(version),
+
+  'updates:dismiss': ({ version }) => dismissRemoteUpdate(version),
 } satisfies HandlerMap;
 
 /** RPCs do "Modo sem Trello": dados de exemplo locais, sem API. */

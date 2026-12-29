@@ -629,7 +629,7 @@
 }
 
 .sdo-sort__select {
-  max-width: 190px;
+  max-width: 215px;
   padding: 0 4px;
   border: 0;
   background: transparent;
@@ -1206,9 +1206,12 @@
 }
 
 .sdo-card .sf-markdown {
+  min-width: 0;
+  max-width: 100%;
   color: var(--text-soft);
   font-size: 12px;
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .sdo-card .sf-markdown p {
@@ -1225,6 +1228,8 @@
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .sdo-card .sf-markdown a:hover {
@@ -1468,7 +1473,50 @@
   min-width: 0;
 }
 
+.sdo-process-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sdo-process__copy {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease;
+}
+
+.sdo-process__copy:hover {
+  background: var(--surface-soft);
+  color: var(--accent);
+}
+
+.sdo-process__copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.sdo-process__copy--copied,
+.sdo-process__copy--copied:hover {
+  color: var(--success);
+}
+
 .sdo-process {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--accent);
   font-weight: 700;
   text-decoration: none;
@@ -1551,6 +1599,8 @@
 .sdo-card__desc-button {
   display: block;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   padding: 0;
   border: 0;
   background: transparent;
@@ -1670,18 +1720,28 @@
 
 .sdo-card__footer-actions {
   display: flex;
+  flex: 1 1 auto;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-start;
   gap: 2px;
+  min-width: 0;
+}
+
+.sdo-card__action-count {
+  font-size: 9.5px;
+  font-weight: 800;
+  line-height: 1;
+  margin-left: -2px;
 }
 
 .sdo-card__footer-danger {
   display: flex;
-  flex-basis: 100%;
+  flex: 0 0 auto;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: flex-end;
   gap: 2px;
+  margin-left: auto;
 }
 
 .sdo-card__footer-danger .sfo-icon-btn {
@@ -3113,6 +3173,126 @@
 .sdo-card--kanban .sdo-card__footer {
   margin-top: 6px;
   padding-top: 5px;
+  gap: 4px;
+}
+
+.sdo-card--kanban .sdo-card__empty-desc {
+  opacity: 0;
+  transition: opacity 0.14s ease;
+}
+
+.sdo-kanban-card:hover .sdo-card__empty-desc,
+.sdo-kanban-card:focus-within .sdo-card__empty-desc,
+.sdo-card--kanban .sdo-card__empty-desc:focus-visible {
+  opacity: 1;
+}
+
+.sdo-kanban-column--collapsed {
+  flex: 0 0 48px;
+  min-width: 48px;
+  max-width: 48px;
+  padding: 10px 6px;
+  align-items: center;
+}
+
+.sdo-kanban-column__expand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-soft);
+  cursor: pointer;
+}
+
+.sdo-kanban-column__expand:hover {
+  color: var(--accent);
+}
+
+.sdo-kanban-column__expand:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+.sdo-kanban-column__vertical-title {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  min-height: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sdo-kanban-more {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 4px 0 6px;
+}
+
+.sdo-kanban-more__btn,
+.sdo-kanban-more__all {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sdo-kanban-more__all {
+  min-height: 24px;
+  border-style: solid;
+  border-color: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.sdo-kanban-more__btn:hover,
+.sdo-kanban-more__all:hover {
+  border-color: var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+}
+
+.sdo-version--btn {
+  gap: 5px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 800;
+  transition:
+    border-color 0.14s ease,
+    color 0.14s ease,
+    background 0.14s ease;
+}
+
+.sdo-version--btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.sdo-version__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
 }
 
 .sdo-card--kanban .sdo-card__footer .sfo-btn {

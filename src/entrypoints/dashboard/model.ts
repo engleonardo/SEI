@@ -13,6 +13,8 @@ export interface DashboardFilters {
   boardId: string;
   listId: string;
   processType: string;
+  seiAssignee: string;
+  seiMarker: string;
   labelIds: string[];
   withoutLabels: boolean;
   due: DueFilter;
@@ -28,6 +30,8 @@ export const DEFAULT_FILTERS: DashboardFilters = {
   boardId: '',
   listId: '',
   processType: '',
+  seiAssignee: '',
+  seiMarker: '',
   labelIds: [],
   withoutLabels: false,
   due: 'any',
@@ -94,7 +98,7 @@ export const SORT_GROUPS: Record<SortMode, GroupMode> = {
 };
 
 export const SORT_OPTIONS: Array<{ value: SortMode; label: string }> = [
-  { value: 'due', label: 'Prazo (mais próximo primeiro)' },
+  { value: 'due', label: 'Prazo mais próximo' },
   { value: 'activity', label: 'Atualização mais recente' },
   { value: 'name', label: 'Nome (A-Z)' },
   { value: 'list', label: 'Lista' },
@@ -163,6 +167,26 @@ export function processTypesFor(card: TrelloCard, catalog: ProcessCatalog): stri
   ).sort((a, b) => a.localeCompare(b, 'pt-BR'));
 }
 
+export function processAssigneesFor(card: TrelloCard, catalog: ProcessCatalog): string[] {
+  return Array.from(
+    new Set(
+      processRecordsFor(card, catalog)
+        .map((record) => (record.assignee ?? '').trim())
+        .filter(Boolean),
+    ),
+  ).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+}
+
+export function processMarkersFor(card: TrelloCard, catalog: ProcessCatalog): string[] {
+  return Array.from(
+    new Set(
+      processRecordsFor(card, catalog).flatMap((record) =>
+        (record.markers ?? []).map((marker) => marker.trim()).filter(Boolean),
+      ),
+    ),
+  ).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+}
+
 export function cardHasUnreadProcess(card: TrelloCard, catalog: ProcessCatalog): boolean {
   return processRecordsFor(card, catalog).some(
     (record) => record.unread && !record.acknowledged,
@@ -207,6 +231,26 @@ export function matchesFilters(
     }
   }
 
+  if (filters.seiAssignee) {
+    const assignees = processAssigneesFor(card, catalog);
+    if (filters.seiAssignee === '__none__') {
+      if (assignees.length > 0) return false;
+    } else {
+      const target = filters.seiAssignee.trim().toLocaleLowerCase('pt-BR');
+      if (!assignees.some((item) => item.toLocaleLowerCase('pt-BR') === target)) return false;
+    }
+  }
+
+  if (filters.seiMarker) {
+    const markers = processMarkersFor(card, catalog);
+    if (filters.seiMarker === '__none__') {
+      if (markers.length > 0) return false;
+    } else {
+      const target = filters.seiMarker.trim().toLocaleLowerCase('pt-BR');
+      if (!markers.some((item) => item.toLocaleLowerCase('pt-BR') === target)) return false;
+    }
+  }
+
   if (filters.processUpdate === 'unread' && !cardHasUnreadProcess(card, catalog)) return false;
   if (filters.processUpdate === 'read' && cardHasUnreadProcess(card, catalog)) return false;
 
@@ -231,6 +275,8 @@ export function matchesFilters(
     ...card.labels.map((label) => label.name),
     ...records.map((record) => record.specification),
     ...records.map((record) => record.processType),
+    ...records.map((record) => record.assignee ?? ''),
+    ...records.flatMap((record) => record.markers ?? []),
   ]
     .join(' ')
     .toLowerCase();
@@ -398,6 +444,8 @@ export function activeFilterCount(filters: DashboardFilters): number {
   // O quadro é o escopo do painel (preservado ao limpar filtros), não um filtro.
   if (filters.listId) count += 1;
   if (filters.processType) count += 1;
+  if (filters.seiAssignee) count += 1;
+  if (filters.seiMarker) count += 1;
   count += filters.labelIds.length;
   if (filters.withoutLabels) count += 1;
   if (filters.due !== 'any') count += 1;
@@ -446,6 +494,8 @@ export function loadFilters(): DashboardFilters {
       boardId: typeof parsed.boardId === 'string' ? parsed.boardId : '',
       listId: typeof parsed.listId === 'string' ? parsed.listId : '',
       processType: typeof parsed.processType === 'string' ? parsed.processType : '',
+      seiAssignee: typeof parsed.seiAssignee === 'string' ? parsed.seiAssignee : '',
+      seiMarker: typeof parsed.seiMarker === 'string' ? parsed.seiMarker : '',
     };
     if (legacy) saveFilters(filters);
     return filters;

@@ -2,7 +2,14 @@ import type { Root } from 'react-dom/client';
 import { browser } from 'wxt/browser';
 import type { SeiProcessRow } from '../../core/domain/types';
 import { normalizeProcessNumber } from '../../core/domain/process';
-import { findCommandBar, findProcessRows, findProcessTable, parseRowMetadata, parseTooltip } from '../../core/sei/rows';
+import {
+  findCommandBar,
+  findProcessRows,
+  findProcessTable,
+  isRowChecked,
+  parseRowMetadata,
+  parseTooltip,
+} from '../../core/sei/rows';
 import { getSettings, watchSettings } from '../../core/storage/settings';
 import { watchSyncChanges } from '../../core/storage/sync-tick';
 import { callRpc } from '../../core/messaging/client';
@@ -12,7 +19,7 @@ import { matchesProcess } from '../filters';
 import { ListToolbar } from './ListToolbar';
 import { ProcessRowCards } from './ProcessRowCards';
 import { RowAction } from './RowAction';
-import { EMPTY_CARDS, listStore, loadList, setRowCounts } from './store';
+import { EMPTY_CARDS, listStore, loadList, setPageProcesses, setRowCounts } from './store';
 
 const FOCUS_COOLDOWN_MS = 15_000;
 
@@ -105,6 +112,7 @@ export class ListManager {
   private observer: MutationObserver | null = null;
   private cardObserver: IntersectionObserver | null = null;
   private keyHandler: ((event: KeyboardEvent) => void) | null = null;
+  private onCheckboxChange: ((event: Event) => void) | null = null;
   private unsubscribe: (() => void) | null = null;
   private unwatchSettings: (() => void) | null = null;
   private unwatchSync: (() => void) | null = null;
@@ -202,6 +210,14 @@ export class ListManager {
     };
     document.addEventListener('keydown', this.keyHandler);
 
+    this.onCheckboxChange = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement) || target.type !== 'checkbox') return;
+      if (target.closest('[data-sei-flow]')) return;
+      this.publishPageProcesses(collectRows());
+    };
+    document.addEventListener('change', this.onCheckboxChange);
+
     this.reconcile();
     void loadList();
 
@@ -220,6 +236,7 @@ export class ListManager {
     this.observer?.disconnect();
     this.cardObserver?.disconnect();
     if (this.keyHandler) document.removeEventListener('keydown', this.keyHandler);
+    if (this.onCheckboxChange) document.removeEventListener('change', this.onCheckboxChange);
     this.unsubscribe?.();
     this.unwatchSettings?.();
     this.unwatchSync?.();
@@ -299,6 +316,22 @@ export class ListManager {
   /** Destaque pintado pela extensão: some quando o processo já foi visto. */
   private paintedHighlight(processNumber: string, sourceHighlight: boolean): boolean {
     return sourceHighlight && !this.acknowledged.has(processNumber);
+  }
+
+  private publishPageProcesses(infos: SeiProcessRow[]): void {
+    setPageProcesses(
+      infos.map((info) => ({
+        number: info.processNumber,
+        specification: info.specification,
+        processType: info.processType,
+        url: info.url,
+        origin: info.origin,
+        unread: this.paintedHighlight(info.processNumber, info.highlight),
+        assignee: info.assignee,
+        markers: info.markers,
+        checked: isRowChecked(info.row),
+      })),
+    );
   }
 
   private watchMediaTheme(): void {
@@ -500,6 +533,7 @@ export class ListManager {
     const infos = collectRows();
     const connected = new Set<HTMLTableRowElement>();
     this.queueProcessCatalog(infos);
+    this.publishPageProcesses(infos);
 
     for (const info of infos) {
       connected.add(info.row);

@@ -775,11 +775,33 @@ a {
   box-shadow: inset 3px 0 0 var(--success);
 }
 
+.sfo-rule--collapsed {
+  gap: 6px;
+  padding: 10px 14px;
+}
+
 .sfo-rule__head {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.sfo-rule__summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  padding-top: 2px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.sfo-rule__summary-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
 }
 
 .sfo-rule__order {

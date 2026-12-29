@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { TrelloLabel } from '../../core/domain/types';
+import { buildCardCountByProcess, type BulkImportCandidate } from '../../core/import/bulk-import';
 import { BrandMark } from '../BrandMark';
 import { Icon } from '../icons';
 import { useStore } from '../store';
@@ -7,8 +8,9 @@ import { activeFilterCount, type DueFilter } from '../filters';
 import { classNames } from '../utils';
 import { openDashboard, openOptionsPage } from '../../core/messaging/actions';
 import { FilterDialog, type FilterOption, type ListOption } from './FilterDialog';
+import { BulkImportModal } from '../components/BulkImportModal';
 import { BulkLinkDialog } from '../components/BulkLinkDialog';
-import { listStore, loadList, setFilters } from './store';
+import { addCards, listStore, loadList, setFilters } from './store';
 
 const DUE_LABELS: Record<DueFilter, string> = {
   any: '',
@@ -22,6 +24,7 @@ export function ListToolbar() {
   const state = useStore(listStore);
   const [showFilters, setShowFilters] = useState(false);
   const [showBulk, setShowBulk] = useState(false);
+  const [showBulkImport, setShowBulkImport] = useState(false);
 
   const labels = useMemo(() => {
     const map = new Map<string, TrelloLabel>();
@@ -58,6 +61,27 @@ export function ListToolbar() {
     }
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
   }, [state.cards]);
+
+  const importCandidates = useMemo<BulkImportCandidate[]>(() => {
+    const counts = buildCardCountByProcess(state.cards);
+    return state.pageProcesses.map((item) => ({
+      number: item.number,
+      specification: item.specification,
+      processType: item.processType,
+      url: item.url,
+      origin: item.origin,
+      unread: item.unread,
+      assignee: item.assignee,
+      markers: item.markers,
+      checkedInSei: item.checked,
+      existingCardCount: counts.get(item.number) ?? 0,
+    }));
+  }, [state.cards, state.pageProcesses]);
+
+  const checkedCount = useMemo(
+    () => state.pageProcesses.filter((item) => item.checked).length,
+    [state.pageProcesses],
+  );
 
   const active = activeFilterCount(state.filters);
   const hasActive = active > 0 || Boolean(state.filters.search.trim());
@@ -203,6 +227,19 @@ export function ListToolbar() {
 
       <button
         type="button"
+        className={classNames(
+          checkedCount > 0 ? 'sf-btn sf-btn--sm sf-btn--primary' : 'sf-icon-btn',
+        )}
+        onClick={() => setShowBulkImport(true)}
+        aria-label="Importar processos do SEI em massa"
+        title="Importar processos do SEI em massa para criar cartões"
+      >
+        <Icon name="download" size={checkedCount > 0 ? 13 : 15} />
+        {checkedCount > 0 && `Importar (${checkedCount})`}
+      </button>
+
+      <button
+        type="button"
         className="sf-icon-btn"
         onClick={() => void openOptionsPage()}
         aria-label="Abrir opções"
@@ -255,6 +292,20 @@ export function ListToolbar() {
         <BulkLinkDialog
           onClose={() => setShowBulk(false)}
           onDone={() => void loadList()}
+        />
+      )}
+
+      {showBulkImport && (
+        <BulkImportModal
+          source="sei"
+          candidates={importCandidates}
+          initialBoardId={state.settings?.defaultBoardId}
+          initialListId={state.settings?.defaultListId}
+          onClose={() => setShowBulkImport(false)}
+          onImported={(created) => {
+            addCards(created);
+            void loadList();
+          }}
         />
       )}
     </div>

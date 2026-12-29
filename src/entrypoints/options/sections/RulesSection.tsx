@@ -98,6 +98,17 @@ export function RulesSection({
   const [copying, setCopying] = useState(false);
   const [recipesOpen, setRecipesOpen] = useState(false);
   const [testingRule, setTestingRule] = useState<Rule | null>(null);
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => {
+    try {
+      const raw = window.localStorage.getItem('sei-flow:rules:collapsed:v1');
+      if (!raw) return new Set();
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) return new Set();
+      return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+    } catch {
+      return new Set();
+    }
+  });
   const queue = useRef<Promise<void>>(Promise.resolve());
   const saveSeq = useRef(0);
   const pendingSaves = useRef(0);
@@ -277,6 +288,35 @@ export function RulesSection({
   useEffect(() => {
     rulesRef.current = rules;
   }, [rules]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'sei-flow:rules:collapsed:v1',
+        JSON.stringify(Array.from(collapsedIds)),
+      );
+    } catch {
+      // preferência local opcional
+    }
+  }, [collapsedIds]);
+
+  const toggleCollapsed = useCallback((ruleId: string) => {
+    setCollapsedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(ruleId)) next.delete(ruleId);
+      else next.add(ruleId);
+      return next;
+    });
+  }, []);
+
+  const expandRule = useCallback((ruleId: string) => {
+    setCollapsedIds((previous) => {
+      if (!previous.has(ruleId)) return previous;
+      const next = new Set(previous);
+      next.delete(ruleId);
+      return next;
+    });
+  }, []);
 
   const clearPendingTextSave = useCallback(() => {
     if (textSaveTimer.current !== null) {
@@ -660,6 +700,7 @@ export function RulesSection({
     next.splice(index + 1, 0, copy);
     setRuleSearch('');
     setRuleStatus('all');
+    expandRule(copy.id);
     persist(next, 'Regra duplicada. Ajuste e ative quando quiser.');
   };
 
@@ -675,6 +716,7 @@ export function RulesSection({
     setRuleStatus('all');
     setRuleSort('order');
     setDraftRuleId(draft.id);
+    expandRule(draft.id);
     persist([...rulesRef.current, draft], 'Regra criada. Escolha o gatilho e as ações.');
   };
 
@@ -691,6 +733,7 @@ export function RulesSection({
     setRuleStatus('all');
     setDraftRuleId(null);
     setRecipesOpen(false);
+    expandRule(created.id);
     persist(
       [...rulesRef.current, created],
       'Modelo adicionado (desativado). Revise os campos antes de ativar.',
@@ -974,14 +1017,6 @@ export function RulesSection({
         icon="refresh"
         footer={
           <div className="sfo-actions">
-            <button type="button" className="sfo-btn sfo-btn--primary" onClick={addRule}>
-              <Icon name="plus" size={14} />
-              Nova regra
-            </button>
-            <button type="button" className="sfo-btn" onClick={() => setRecipesOpen(true)}>
-              <Icon name="checklist" size={14} />
-              Modelos prontos
-            </button>
             <button type="button" className="sfo-btn" onClick={saveNow} disabled={saveState === 'saving'}>
               {saveState === 'saving' ? <Spinner /> : <Icon name="check" size={14} />}
               Salvar regras
@@ -1154,6 +1189,38 @@ export function RulesSection({
                 <option value="trigger">Por gatilho</option>
               </select>
             </label>
+            {boardRules.length >= 2 && (
+              <button
+                type="button"
+                className="sfo-btn sfo-btn--sm"
+                onClick={() => {
+                  const allCollapsed = boardRules.every((candidate) =>
+                    collapsedIds.has(candidate.id),
+                  );
+                  setCollapsedIds((previous) => {
+                    const next = new Set(previous);
+                    if (allCollapsed) {
+                      for (const candidate of boardRules) next.delete(candidate.id);
+                    } else {
+                      for (const candidate of boardRules) next.add(candidate.id);
+                    }
+                    return next;
+                  });
+                }}
+              >
+                <Icon
+                  name={
+                    boardRules.every((candidate) => collapsedIds.has(candidate.id))
+                      ? 'chevronDown'
+                      : 'chevronUp'
+                  }
+                  size={13}
+                />
+                {boardRules.every((candidate) => collapsedIds.has(candidate.id))
+                  ? 'Expandir todas'
+                  : 'Recolher todas'}
+              </button>
+            )}
             {hasRuleFilters && (
               <button type="button" className="sfo-btn sfo-btn--sm" onClick={clearRuleFilters}>
                 Limpar filtros
@@ -1197,10 +1264,24 @@ export function RulesSection({
               const hasMultiLists = Array.isArray(rule.trigger.listIds);
               const isLabelTrigger =
                 rule.trigger.type === 'labelAdded' || rule.trigger.type === 'labelRemoved';
+              const isCollapsed = collapsedIds.has(rule.id);
 
               return (
-                <article key={rule.id} className={`sfo-rule${rule.enabled ? ' sfo-rule--on' : ''}`}>
+                <article
+                  key={rule.id}
+                  className={`sfo-rule${rule.enabled ? ' sfo-rule--on' : ''}${isCollapsed ? ' sfo-rule--collapsed' : ''}`}
+                >
                   <header className="sfo-rule__head">
+                    <button
+                      type="button"
+                      className="sfo-icon-btn"
+                      onClick={() => toggleCollapsed(rule.id)}
+                      aria-expanded={!isCollapsed}
+                      aria-label={isCollapsed ? 'Expandir regra' : 'Recolher regra'}
+                      title={isCollapsed ? 'Expandir regra' : 'Recolher regra'}
+                    >
+                      <Icon name={isCollapsed ? 'chevronRight' : 'chevronDown'} size={14} />
+                    </button>
                     <button
                       type="button"
                       className={`sfo-switch${rule.enabled ? ' sfo-switch--on' : ''}`}
@@ -1274,6 +1355,44 @@ export function RulesSection({
                     </button>
                   </header>
 
+                  {isCollapsed ? (
+                    <div className="sfo-rule__summary">
+                      <span>
+                        <strong>Quando:</strong>{' '}
+                        {isDraft ? 'escolha o gatilho' : RULE_TRIGGER_LABELS[rule.trigger.type]}
+                        {' · '}
+                        <strong>Então:</strong> {rule.actions.length}{' '}
+                        {rule.actions.length === 1 ? 'ação' : 'ações'}
+                      </span>
+                      {issue && (
+                        <span className="sfo-rule__issue">
+                          <Icon name="alert" size={12} />
+                          {issue}
+                        </span>
+                      )}
+                      <span className="sfo-rule__summary-actions">
+                        <button
+                          type="button"
+                          className="sfo-btn sfo-btn--sm"
+                          onClick={() => setTestingRule(rule)}
+                          disabled={!rule.boardId || demoMode}
+                        >
+                          <Icon name="search" size={12} />
+                          Testar
+                        </button>
+                        <button
+                          type="button"
+                          className="sfo-btn sfo-btn--sm"
+                          onClick={() => void applyNow(rule)}
+                          disabled={busyRule === rule.id || Boolean(issue) || demoMode}
+                        >
+                          {busyRule === rule.id ? <Spinner /> : <Icon name="refresh" size={12} />}
+                          Aplicar agora
+                        </button>
+                      </span>
+                    </div>
+                  ) : (
+                    <>
                   {!rule.boardId && (
                     <div className="sfo-rule__row">
                       <span className="sfo-rule__label">Quadro</span>
@@ -1572,6 +1691,8 @@ export function RulesSection({
                         ))}
                       </ul>
                     </div>
+                  )}
+                    </>
                   )}
                 </article>
               );

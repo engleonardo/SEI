@@ -1,7 +1,16 @@
-import { memo, useRef, useState, type CSSProperties, type FocusEvent, type ReactNode } from 'react';
+import {
+  memo,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FocusEvent,
+  type ReactNode,
+} from 'react';
 import type { CardPatch, TrelloCard } from '../../core/domain/types';
 import { callRpc, errorCode, errorMessage } from '../../core/messaging/client';
 import type { ProcessCatalog } from '../../core/storage/processes';
+import { copyTextToClipboard } from '../../ui/clipboard';
 import { Icon } from '../../ui/icons';
 import { CardDescription } from '../../ui/components/CardDescription';
 import { DescriptionEditor } from '../../ui/components/DescriptionEditor';
@@ -57,6 +66,29 @@ export const DashboardCard = memo(function DashboardCard({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
   const [linkProcessOpen, setLinkProcessOpen] = useState(false);
+  const [copiedProcess, setCopiedProcess] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const copyProcessNumber = async (processNumber: string) => {
+    const ok = await copyTextToClipboard(processNumber);
+    if (!ok) {
+      showToast('Não foi possível copiar o número do processo.', 'error');
+      return;
+    }
+    setCopiedProcess(processNumber);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedProcess((current) => (current === processNumber ? null : current));
+    }, 1500);
+    showToast(`Número copiado: ${processNumber}`, 'success');
+  };
 
   const due = formatDue(card.due, card.dueComplete);
   const unread = cardHasUnreadProcess(card, catalog);
@@ -415,31 +447,41 @@ export const DashboardCard = memo(function DashboardCard({
 
             {card.links.map((processNumber) => {
               const record = processByNumber.get(processNumber);
-              const label = (
-                <>
-                  <Icon name="link" size={11} /> {processNumber}
-                </>
-              );
-              return record?.url ? (
-                <a
-                  key={processNumber}
-                  className="sdo-process"
-                  href={record.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  title={record.specification || 'Abrir processo no SEI'}
-                  onClick={() => void markProcessesRead([processNumber])}
-                >
-                  {label}
-                  <Icon name="external" size={10} />
-                </a>
-              ) : (
-                <span
-                  key={processNumber}
-                  className="sdo-process"
-                  title="Abra a lista do SEI para registrar o link"
-                >
-                  {label}
+              const isCopied = copiedProcess === processNumber;
+              return (
+                <span key={processNumber} className="sdo-process-group">
+                  <button
+                    type="button"
+                    className={classNames(
+                      'sdo-process__copy',
+                      isCopied && 'sdo-process__copy--copied',
+                    )}
+                    onClick={() => void copyProcessNumber(processNumber)}
+                    title={isCopied ? 'Copiado!' : 'Copiar número do processo'}
+                    aria-label={`Copiar número do processo ${processNumber}`}
+                  >
+                    <Icon name={isCopied ? 'check' : 'copy'} size={11} />
+                  </button>
+                  {record?.url ? (
+                    <a
+                      className="sdo-process"
+                      href={record.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={record.specification || 'Abrir processo no SEI'}
+                      onClick={() => void markProcessesRead([processNumber])}
+                    >
+                      {processNumber}
+                      <Icon name="external" size={10} />
+                    </a>
+                  ) : (
+                    <span
+                      className="sdo-process"
+                      title="Abra a lista do SEI para registrar o link"
+                    >
+                      {processNumber}
+                    </span>
+                  )}
                 </span>
               );
             })}
@@ -600,6 +642,9 @@ export const DashboardCard = memo(function DashboardCard({
               aria-label="Comentários"
             >
               <Icon name="comment" size={13} />
+              {dense && Boolean(card.commentCount) && (
+                <span className="sdo-card__action-count">{card.commentCount}</span>
+              )}
               <span className="sdo-card__action-label">
                 Comentários{card.commentCount ? ` (${card.commentCount})` : ''}
               </span>
@@ -616,6 +661,9 @@ export const DashboardCard = memo(function DashboardCard({
               aria-label="Anexos"
             >
               <Icon name="paperclip" size={13} />
+              {dense && Boolean(card.attachmentCount) && (
+                <span className="sdo-card__action-count">{card.attachmentCount}</span>
+              )}
               <span className="sdo-card__action-label">Anexos</span>
             </button>
             <button

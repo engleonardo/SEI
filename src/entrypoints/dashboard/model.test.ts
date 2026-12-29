@@ -240,4 +240,35 @@ describe('modelo do dashboard', () => {
     expect(processTypesFor(card(), catalog)).toEqual(['Processo Administrativo']);
     expect(processTypesFor(card({ links: [] }), catalog)).toEqual([]);
   });
+
+  it('filtra e busca por atribuição e marcador do SEI', () => {
+    const richCatalog: ProcessCatalog = {
+      [PROCESS]: {
+        ...catalog[PROCESS]!,
+        assignee: 'leonardo.oliveira',
+        markers: ['Engenheiros', 'PAE'],
+      },
+      [OTHER]: {
+        ...catalog[OTHER]!,
+        assignee: undefined,
+        markers: undefined,
+      },
+    };
+    const c1 = card({ links: [PROCESS] });
+    const c2 = card({ id: 'card-2', links: [OTHER] });
+
+    expect(matchesFilters(c1, filters({ seiAssignee: 'LEONARDO.OLIVEIRA' }), richCatalog, 0)).toBe(true);
+    expect(matchesFilters(c2, filters({ seiAssignee: 'leonardo.oliveira' }), richCatalog, 0)).toBe(false);
+    expect(matchesFilters(c2, filters({ seiAssignee: '__none__' }), richCatalog, 0)).toBe(true);
+    expect(matchesFilters(c1, filters({ seiAssignee: '__none__' }), richCatalog, 0)).toBe(false);
+
+    expect(matchesFilters(c1, filters({ seiMarker: 'pae' }), richCatalog, 0)).toBe(true);
+    expect(matchesFilters(c2, filters({ seiMarker: 'pae' }), richCatalog, 0)).toBe(false);
+    expect(matchesFilters(c2, filters({ seiMarker: '__none__' }), richCatalog, 0)).toBe(true);
+    expect(matchesFilters(c1, filters({ seiMarker: '__none__' }), richCatalog, 0)).toBe(false);
+
+    expect(matchesFilters(c1, filters({ search: 'engenheiros' }), richCatalog, 0)).toBe(true);
+    expect(matchesFilters(c1, filters({ search: 'leonardo.oliveira' }), richCatalog, 0)).toBe(true);
+    expect(activeFilterCount(filters({ seiAssignee: 'x', seiMarker: 'y' }))).toBe(2);
+  });
 });

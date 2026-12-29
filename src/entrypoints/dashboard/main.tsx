@@ -11,10 +11,14 @@ import { hasBroadSiteAccess } from '../../core/activation/permission';
 import { watchSyncChanges } from '../../core/storage/sync-tick';
 import { looksLikeSeiUrl } from '../../core/sei/detect';
 import { BrandMark } from '../../ui/BrandMark';
+import { BulkImportModal } from '../../ui/components/BulkImportModal';
 import { CreateCardDialog } from '../../ui/components/CreateCardDialog';
+import { WhatsNewModal } from '../../ui/components/WhatsNewModal';
 import { Icon } from '../../ui/icons';
 import { showToast } from '../../ui/toast';
 import { setThemePreference } from '../../ui/theme';
+import { buildCandidatesFromCatalog } from '../../core/import/bulk-import';
+import type { UpdateStatus } from '../../core/updates/checker';
 import { ActivationCard } from './ActivationCard';
 import { DashboardCard } from './DashboardCard';
 import { KanbanBoard } from './KanbanBoard';
@@ -32,6 +36,8 @@ import {
   groupCards,
   loadFilters,
   matchesFilters,
+  processAssigneesFor,
+  processMarkersFor,
   processTypesFor,
   readLastVisit,
   saveFilters,
@@ -111,6 +117,9 @@ function Dashboard() {
   const [trelloBoards, setTrelloBoards] = useState<TrelloBoard[]>([]);
   const [boardLists, setBoardLists] = useState<TrelloList[]>([]);
   const [showCreate, setShowCreate] = useState(false);
+  const [showBulkImport, setShowBulkImport] = useState(false);
+  const [showWhatsNew, setShowWhatsNew] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
   const [createTarget, setCreateTarget] = useState<{ boardId: string; listId: string } | null>(null);
   const [view, setView] = useState<'list' | 'board'>(() => {
     try {
@@ -126,6 +135,20 @@ function Dashboard() {
   const undoRef = useRef<() => void>(() => undefined);
 
   const version = browser.runtime.getManifest().version;
+
+  useEffect(() => {
+    let active = true;
+    callRpc('updates:status', undefined)
+      .then((status) => {
+        if (active && status && typeof status === 'object') {
+          setUpdateStatus(status);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
   const [connected, setConnected] = useState(Boolean(settings?.appKey && settings?.appToken));
   const [authAccount, setAuthAccount] = useState<{
     fullName: string;
@@ -584,6 +607,41 @@ function Dashboard() {
       .sort((a, b) => a.label.localeCompare(b.label, 'pt-BR'));
   }, [cards, catalog]);
 
+  const assignees = useMemo<TypeFilterOption[]>(() => {
+    const map = new Map<string, { label: string; count: number }>();
+    for (const card of cards) {
+      for (const assignee of processAssigneesFor(card, catalog)) {
+        const key = assignee.toLocaleLowerCase('pt-BR');
+        const current = map.get(key);
+        if (current) current.count += 1;
+        else map.set(key, { label: assignee, count: 1 });
+      }
+    }
+    return Array.from(map.entries())
+      .map(([value, info]) => ({ value, label: info.label, count: info.count }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'pt-BR'));
+  }, [cards, catalog]);
+
+  const markers = useMemo<TypeFilterOption[]>(() => {
+    const map = new Map<string, { label: string; count: number }>();
+    for (const card of cards) {
+      for (const marker of processMarkersFor(card, catalog)) {
+        const key = marker.toLocaleLowerCase('pt-BR');
+        const current = map.get(key);
+        if (current) current.count += 1;
+        else map.set(key, { label: marker, count: 1 });
+      }
+    }
+    return Array.from(map.entries())
+      .map(([value, info]) => ({ value, label: info.label, count: info.count }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'pt-BR'));
+  }, [cards, catalog]);
+
+  const importCandidates = useMemo(
+    () => buildCandidatesFromCatalog(catalog, cards),
+    [catalog, cards],
+  );
+
   const visibleCards = useMemo(
     () => cards.filter((card) => matchesFilters(card, filters, catalog, lastVisit)),
     [cards, catalog, filters, lastVisit],
@@ -911,6 +969,8 @@ function Dashboard() {
       search: '',
       listId: '',
       processType: '',
+      seiAssignee: '',
+      seiMarker: '',
       labelIds: [],
       withoutLabels: false,
       due: 'any',
@@ -966,16 +1026,6 @@ function Dashboard() {
       clear: { search: '' },
     });
   }
-  if (filters.boardId) {
-    const board = boards.find((item) => item.id === filters.boardId);
-    if (board) {
-      activeChips.push({
-        key: 'board',
-        label: board.name,
-        clear: { boardId: '', listId: '' },
-      });
-    }
-  }
   if (filters.listId) {
     const list = lists.find((item) => item.id === filters.listId);
     if (list) {
@@ -990,6 +1040,26 @@ function Dashboard() {
           ? 'Sem tipo de processo'
           : (types.find((item) => item.value === filters.processType)?.label ?? filters.processType),
       clear: { processType: '' },
+    });
+  }
+  if (filters.seiAssignee) {
+    activeChips.push({
+      key: 'seiAssignee',
+      label:
+        filters.seiAssignee === '__none__'
+          ? 'Sem atribuição no SEI'
+          : `Atribuído: ${assignees.find((item) => item.value === filters.seiAssignee)?.label ?? filters.seiAssignee}`,
+      clear: { seiAssignee: '' },
+    });
+  }
+  if (filters.seiMarker) {
+    activeChips.push({
+      key: 'seiMarker',
+      label:
+        filters.seiMarker === '__none__'
+          ? 'Sem marcador no SEI'
+          : `Marcador: ${markers.find((item) => item.value === filters.seiMarker)?.label ?? filters.seiMarker}`,
+      clear: { seiMarker: '' },
     });
   }
   for (const labelId of filters.labelIds) {
@@ -1047,7 +1117,17 @@ function Dashboard() {
           <div className="sdo-hero__copy">
             <div className="sdo-hero__title">
               <h1>Painel SEI Flow</h1>
-              <span className="sdo-version">v{version}</span>
+              <button
+                type="button"
+                className="sdo-version sdo-version--btn"
+                onClick={() => setShowWhatsNew(true)}
+                title="Ver novidades da versão"
+              >
+                v{version}
+                {(updateStatus?.showWhatsNew || updateStatus?.updateAvailable) && (
+                  <span className="sdo-version__dot" aria-hidden="true" />
+                )}
+              </button>
             </div>
             <p>Gestão eficiente de processos, prazos, etiquetas e cartões.</p>
             <div className="sdo-hero__status">
@@ -1104,6 +1184,17 @@ function Dashboard() {
             >
               <Icon name="plus" size={14} />
               Novo cartão
+            </button>
+          )}
+          {connected && (
+            <button
+              type="button"
+              className="sfo-btn sfo-btn--sm"
+              onClick={() => setShowBulkImport(true)}
+              title="Importar processos do SEI em massa para criar cartões"
+            >
+              <Icon name="download" size={14} />
+              Importar do SEI
             </button>
           )}
           {seiUrl ? (
@@ -1170,6 +1261,68 @@ function Dashboard() {
           </button>
         </div>
       </header>
+
+      {updateStatus?.updateAvailable && updateStatus.remote ? (
+        <div className="sdo-alert sdo-alert--info">
+          <Icon name="download" size={16} />
+          <div>
+            <strong>Nova versão v{updateStatus.remote.version} disponível.</strong>
+            <span>Você está na v{version}. Veja o resumo das novidades ou atualize pela loja.</span>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="sfo-btn sfo-btn--sm sfo-btn--primary"
+              onClick={() => setShowWhatsNew(true)}
+            >
+              Ver novidades
+            </button>
+            <button
+              type="button"
+              className="sfo-btn sfo-btn--sm"
+              onClick={() => {
+                const target = updateStatus.remote?.version;
+                if (!target) return;
+                void callRpc('updates:dismiss', { version: target })
+                  .then((next) => setUpdateStatus(next))
+                  .catch(() => setUpdateStatus(null));
+              }}
+            >
+              Agora não
+            </button>
+          </div>
+        </div>
+      ) : updateStatus?.showWhatsNew ? (
+        <div className="sdo-alert sdo-alert--info">
+          <Icon name="info" size={16} />
+          <div>
+            <strong>SEI Flow atualizado para v{version}.</strong>
+            <span>Confira o resumo das melhorias incluídas nesta versão.</span>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="sfo-btn sfo-btn--sm sfo-btn--primary"
+              onClick={() => setShowWhatsNew(true)}
+            >
+              Ver novidades
+            </button>
+            <button
+              type="button"
+              className="sfo-btn sfo-btn--sm"
+              onClick={() => {
+                void callRpc('updates:mark-seen', { version })
+                  .then((next) => setUpdateStatus(next))
+                  .catch(() =>
+                    setUpdateStatus((prev) => (prev ? { ...prev, showWhatsNew: false } : prev)),
+                  );
+              }}
+            >
+              Dispensar
+            </button>
+          </div>
+        </div>
+      ) : null}
 
       {error && (
         <div className="sdo-alert sdo-alert--error">
@@ -1544,6 +1697,8 @@ function Dashboard() {
               lists={lists}
               labels={labels}
               types={types}
+              assignees={assignees}
+              markers={markers}
               visibleCount={visibleCards.length}
               totalCount={cards.length}
               lastVisit={lastVisit}
@@ -1761,6 +1916,7 @@ function Dashboard() {
               groups={kanbanGroups}
               catalog={catalog}
               pinned={pinned}
+              showBoardSubtitle={!filters.boardId}
               onChanged={handleChanged}
               onRemoved={handleRemoved}
               onToggleLabel={handleToggleLabel}
@@ -1858,6 +2014,33 @@ function Dashboard() {
             setCards((previous) => [card, ...previous]);
             closeCreate();
           }}
+        />
+      )}
+
+      {showBulkImport && (
+        <BulkImportModal
+          source="dashboard"
+          candidates={importCandidates}
+          initialBoardId={filters.boardId || settings?.defaultBoardId}
+          initialListId={filters.listId || settings?.defaultListId}
+          seiUrl={seiUrl}
+          onClose={() => setShowBulkImport(false)}
+          onImported={(created) => {
+            setCards((previous) => {
+              const seen = new Set(previous.map((item) => item.id));
+              const added = created.filter((item) => !seen.has(item.id));
+              return added.length > 0 ? [...added, ...previous] : previous;
+            });
+          }}
+        />
+      )}
+
+      {showWhatsNew && (
+        <WhatsNewModal
+          status={updateStatus}
+          currentVersion={version}
+          onStatusChange={setUpdateStatus}
+          onClose={() => setShowWhatsNew(false)}
         />
       )}
     </div>

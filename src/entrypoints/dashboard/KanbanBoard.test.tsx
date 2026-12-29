@@ -1,5 +1,5 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TrelloCard } from '../../core/domain/types';
 import { KanbanBoard } from './KanbanBoard';
 import type { CardGroup } from './model';
@@ -55,6 +55,10 @@ const common = {
 };
 
 describe('KanbanBoard', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
   it('mostra uma coluna por lista e os cartões', () => {
     render(<KanbanBoard groups={groups} {...common} />);
 
@@ -71,5 +75,47 @@ describe('KanbanBoard', () => {
     expect(
       screen.getAllByRole('button', { name: 'Adicionar cartão' }).length,
     ).toBeGreaterThan(0);
+  });
+
+  it('oculta subtítulo do quadro quando showBoardSubtitle é false', () => {
+    render(<KanbanBoard groups={groups} showBoardSubtitle={false} {...common} />);
+    expect(screen.queryByText('DEMANDAS')).not.toBeInTheDocument();
+  });
+
+  it('recolhe e expande coluna mantendo o contador visível', () => {
+    render(<KanbanBoard groups={groups} {...common} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Recolher coluna Aguardando' }));
+    expect(screen.queryByText('Cartão A')).not.toBeInTheDocument();
+    const expandButton = screen.getByRole('button', { name: 'Expandir coluna Aguardando' });
+    expect(expandButton).toBeInTheDocument();
+    expect(expandButton.textContent).toContain('1');
+
+    fireEvent.click(expandButton);
+    expect(screen.getByText('Cartão A')).toBeInTheDocument();
+  });
+
+  it('pagina colunas grandes com botão Mostrar mais', () => {
+    const manyCards = Array.from({ length: 30 }, (_, index) =>
+      card(`card-${index + 1}`, `Cartão ${index + 1}`, 'list-a'),
+    );
+    const largeGroups: CardGroup[] = [
+      {
+        key: 'board-1:list-a',
+        title: 'Concluído',
+        subtitle: 'DEMANDAS',
+        cards: manyCards,
+      },
+    ];
+    render(<KanbanBoard groups={largeGroups} {...common} />);
+
+    expect(screen.getByText('Cartão 1')).toBeInTheDocument();
+    expect(screen.getByText('Cartão 25')).toBeInTheDocument();
+    expect(screen.queryByText('Cartão 26')).not.toBeInTheDocument();
+
+    const moreButton = screen.getByRole('button', { name: /Mostrar mais \(\+5 · restam 5\)/ });
+    fireEvent.click(moreButton);
+    expect(screen.getByText('Cartão 26')).toBeInTheDocument();
+    expect(screen.getByText('Cartão 30')).toBeInTheDocument();
   });
 });

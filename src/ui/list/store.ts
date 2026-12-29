@@ -9,11 +9,24 @@ export interface ListRowCounts {
   cards: number;
 }
 
+export interface PageProcessItem {
+  number: string;
+  specification: string;
+  processType: string;
+  url: string;
+  origin: string;
+  unread: boolean;
+  assignee?: string;
+  markers?: string[];
+  checked: boolean;
+}
+
 export interface ListState {
   loading: boolean;
   error: string | null;
   cards: TrelloCard[];
   cardsByProcess: ReadonlyMap<string, TrelloCard[]>;
+  pageProcesses: PageProcessItem[];
   settings: Settings | null;
   filters: ListFilters;
   lastUpdated: number | null;
@@ -64,6 +77,7 @@ export const listStore = new Store<ListState>({
   error: null,
   cards: [],
   cardsByProcess: new Map(),
+  pageProcesses: [],
   settings: null,
   filters: loadFilters(),
   lastUpdated: null,
@@ -205,4 +219,31 @@ export function toggleLabelFilter(labelId: string): void {
     ? current.filter((id) => id !== labelId)
     : [...current, labelId];
   setFilters({ labelIds });
+}
+
+export function setPageProcesses(items: PageProcessItem[]): void {
+  const previous = listStore.get().pageProcesses;
+  if (
+    previous.length === items.length &&
+    previous.every((item, index) => {
+      const next = items[index];
+      if (!next) return false;
+      const prevMarkers = item.markers ?? [];
+      const nextMarkers = next.markers ?? [];
+      return (
+        item.number === next.number &&
+        item.specification === next.specification &&
+        item.processType === next.processType &&
+        item.url === next.url &&
+        item.unread === next.unread &&
+        item.assignee === next.assignee &&
+        item.checked === next.checked &&
+        prevMarkers.length === nextMarkers.length &&
+        prevMarkers.every((marker, i) => marker === nextMarkers[i])
+      );
+    })
+  ) {
+    return;
+  }
+  listStore.set((state) => ({ ...state, pageProcesses: items }));
 }

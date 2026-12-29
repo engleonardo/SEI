@@ -1,6 +1,7 @@
-import { useRef, useState, type CSSProperties, type FocusEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type FocusEvent } from 'react';
 import type { CardPatch, TrelloCard } from '../../core/domain/types';
 import { callRpc, errorCode, errorMessage } from '../../core/messaging/client';
+import { copyTextToClipboard } from '../clipboard';
 import { Icon } from '../icons';
 import { showToast } from '../toast';
 import { useBoardColors } from '../board-colors';
@@ -63,6 +64,30 @@ export function CardItem({
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const [locationOpen, setLocationOpen] = useState(false);
   const [viewExpanded, setViewExpanded] = useState(descriptionExpanded);
+  const [copiedProcess, setCopiedProcess] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const copyProcess = async () => {
+    if (!processNumber) return;
+    const ok = await copyTextToClipboard(processNumber);
+    if (!ok) {
+      showToast('Não foi possível copiar o número do processo.', 'error');
+      return;
+    }
+    setCopiedProcess(true);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedProcess(false);
+    }, 1500);
+    showToast(`Número copiado: ${processNumber}`, 'success');
+  };
   const boardColors = useBoardColors();
   const boardColor =
     boardColors.onCards ? (boardColors.colors[card.idBoard || ''] ?? null) : null;
@@ -461,10 +486,23 @@ export function CardItem({
             )}
             <span className="sf-card__process-group">
               {showProcessMeta && processNumber && (
-                <span className="sf-card__meta-item" title="Processo vinculado">
-                  <Icon name="link" size={11} />
-                  {processNumber}
-                </span>
+                <>
+                  <button
+                    type="button"
+                    className={classNames(
+                      'sf-card__copy-process',
+                      copiedProcess && 'sf-card__copy-process--copied',
+                    )}
+                    onClick={() => void copyProcess()}
+                    title={copiedProcess ? 'Copiado!' : 'Copiar número do processo'}
+                    aria-label={`Copiar número do processo ${processNumber}`}
+                  >
+                    <Icon name={copiedProcess ? 'check' : 'copy'} size={11} />
+                  </button>
+                  <span className="sf-card__meta-item" title="Processo vinculado">
+                    {processNumber}
+                  </span>
+                </>
               )}
               {onTogglePin && (
                 <button

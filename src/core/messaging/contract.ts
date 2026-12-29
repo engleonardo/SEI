@@ -24,6 +24,7 @@ import type { MirrorGroup } from '../storage/mirrors';
 import type { ChecklistTemplate } from '../storage/checklist-templates';
 import type { AuthStatus } from '../auth/session';
 import type { SyncResult } from '../sync/config';
+import type { UpdateStatus } from '../updates/checker';
 
 export interface RpcMap {
   'settings:get': { payload: undefined; result: Settings };
@@ -227,6 +228,13 @@ export interface RpcMap {
     payload: { processes: Array<Partial<ProcessRecord> & { number: string }> };
     result: { updated: number; total: number; rulesApplied: number; rulesFailed?: number };
   };
+  'updates:status': { payload: undefined; result: UpdateStatus };
+  'updates:check': {
+    payload: { force?: boolean } | undefined;
+    result: UpdateStatus & { browserCheck?: string };
+  };
+  'updates:mark-seen': { payload: { version: string }; result: UpdateStatus };
+  'updates:dismiss': { payload: { version: string }; result: UpdateStatus };
 }
 
 export type RpcType = keyof RpcMap;

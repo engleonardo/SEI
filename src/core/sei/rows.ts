@@ -65,6 +65,15 @@ export function parseRowMetadata(
   return { assignee, markers };
 }
 
+export function isRowChecked(row: HTMLTableRowElement): boolean {
+  const boxes = row.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked');
+  for (const box of Array.from(boxes)) {
+    if (box.closest('[data-sei-flow]')) continue;
+    return true;
+  }
+  return false;
+}
+
 export function findProcessTable(doc: Document = document): HTMLTableElement | null {
   const rows = doc.querySelectorAll('tr');
   for (const row of Array.from(rows)) {

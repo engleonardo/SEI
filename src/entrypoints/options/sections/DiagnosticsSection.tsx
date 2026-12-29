@@ -23,6 +23,7 @@ export function DiagnosticsSection({
   notify: (notice: Notice) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [linkBoardId, setLinkBoardId] = useState(settings.defaultBoardId);
   const [scanning, setScanning] = useState(false);
   const [candidates, setCandidates] = useState<LinkCandidate[]>([]);
@@ -93,6 +94,31 @@ export function DiagnosticsSection({
       notify({ kind: 'error', text: errorMessage(cause) });
     } finally {
       setBusy(false);
+    }
+  };
+
+  const checkUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      const status = await callRpc('updates:check', { force: true });
+      if (status.updateAvailable && status.remote) {
+        notify({
+          kind: 'info',
+          text: `Nova versão disponível: v${status.remote.version} (atual: v${status.currentVersion}). Veja os detalhes no Painel.`,
+        });
+      } else {
+        notify({
+          kind: 'success',
+          text: `Você está na versão mais recente (v${status.currentVersion}).`,
+        });
+      }
+    } catch {
+      notify({
+        kind: 'warning',
+        text: 'Não foi possível verificar atualizações agora. Tente novamente mais tarde.',
+      });
+    } finally {
+      setCheckingUpdate(false);
     }
   };
 
@@ -310,6 +336,15 @@ export function DiagnosticsSection({
             <button type="button" className="sfo-btn" onClick={() => void copy()}>
               <Icon name="list" size={14} />
               Copiar diagnóstico
+            </button>
+            <button
+              type="button"
+              className="sfo-btn"
+              onClick={() => void checkUpdates()}
+              disabled={checkingUpdate}
+            >
+              {checkingUpdate ? <Spinner /> : <Icon name="refresh" size={14} />}
+              Verificar atualizações
             </button>
             <button
               type="button"

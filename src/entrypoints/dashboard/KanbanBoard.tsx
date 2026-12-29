@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { useBoardColors } from '../../ui/board-colors';
 import {
   DndContext,
@@ -26,6 +26,30 @@ import { Icon } from '../../ui/icons';
 import { classNames } from '../../ui/utils';
 import { DashboardCard } from './DashboardCard';
 import type { CardGroup } from './model';
+
+const COLLAPSED_COLUMNS_KEY = 'sei-flow:dashboard:kanban-collapsed:v1';
+const INITIAL_VISIBLE_CARDS = 25;
+const PAGE_SIZE = 25;
+
+function loadCollapsedColumns(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSED_COLUMNS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
+function saveCollapsedColumns(keys: Set<string>): void {
+  try {
+    window.localStorage.setItem(COLLAPSED_COLUMNS_KEY, JSON.stringify(Array.from(keys)));
+  } catch {
+    // preferência local opcional
+  }
+}
 
 /**
  * Teclado: cada seta para o lado salta direto para a coluna vizinha,
@@ -67,6 +91,7 @@ interface KanbanBoardProps {
   groups: CardGroup[];
   catalog: ProcessCatalog;
   pinned: Set<string>;
+  showBoardSubtitle?: boolean;
   onChanged: (card: TrelloCard) => void;
   onRemoved: (cardId: string) => void;
   onToggleLabel: (labelId: string) => void;
@@ -157,6 +182,9 @@ const KanbanColumn = memo(function KanbanColumn({
   index,
   total,
   canMoveColumns,
+  showBoardSubtitle,
+  collapsed,
+  onToggleCollapse,
   onMoveColumn,
   onAddCard,
   onRenameList,
@@ -172,6 +200,9 @@ const KanbanColumn = memo(function KanbanColumn({
   index: number;
   total: number;
   canMoveColumns: boolean;
+  showBoardSubtitle: boolean;
+  collapsed: boolean;
+  onToggleCollapse: (groupKey: string) => void;
   onMoveColumn?: (listId: string, direction: 'left' | 'right') => void;
   onAddCard?: (boardId: string, listId: string) => void;
   onRenameList?: (listId: string, name: string) => Promise<void>;
@@ -194,7 +225,11 @@ const KanbanColumn = memo(function KanbanColumn({
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(group.title);
   const [titleBusy, setTitleBusy] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_CARDS);
   const cancelTitleRef = useRef(false);
+
+  const visibleCards = group.cards.slice(0, visibleLimit);
+  const remaining = Math.max(0, group.cards.length - visibleCards.length);
 
   const saveTitle = async () => {
     const next = titleDraft.trim();
@@ -213,6 +248,36 @@ const KanbanColumn = memo(function KanbanColumn({
       setTitleBusy(false);
     }
   };
+
+  if (collapsed) {
+    return (
+      <section
+        ref={setNodeRef}
+        className={classNames(
+          'sdo-kanban-column',
+          'sdo-kanban-column--collapsed',
+          isOver && 'sdo-kanban-column--over',
+        )}
+        aria-label={`Coluna ${group.title}`}
+      >
+        <button
+          type="button"
+          className="sdo-kanban-column__expand"
+          onClick={() => onToggleCollapse(group.key)}
+          title={`Expandir coluna ${group.title}`}
+          aria-label={`Expandir coluna ${group.title}`}
+        >
+          <Icon name="expand" size={14} />
+          <span
+            className="sdo-kanban-column__dot"
+            style={columnDotColor ? { background: columnDotColor, color: columnDotColor } : undefined}
+          />
+          <span className="sdo-kanban-column__count">{group.cards.length}</span>
+          <span className="sdo-kanban-column__vertical-title">{group.title}</span>
+        </button>
+      </section>
+    );
+  }
 
   return (
     <section
@@ -278,32 +343,44 @@ const KanbanColumn = memo(function KanbanColumn({
           </span>
         )}
         <span className="sdo-kanban-column__count">{group.cards.length}</span>
-        {canMoveColumns && onMoveColumn && (
-          <div className="sdo-kanban-column__actions">
-            <button
-              type="button"
-              onClick={() => onMoveColumn(listId, 'left')}
-              disabled={index === 0}
-              title="Mover coluna para a esquerda"
-              aria-label={`Mover coluna ${group.title} para a esquerda`}
-            >
-              <Icon name="chevronLeft" size={12} />
-            </button>
-            <button
-              type="button"
-              onClick={() => onMoveColumn(listId, 'right')}
-              disabled={index === total - 1}
-              title="Mover coluna para a direita"
-              aria-label={`Mover coluna ${group.title} para a direita`}
-            >
-              <Icon name="chevronRight" size={12} />
-            </button>
-          </div>
+        <div className="sdo-kanban-column__actions">
+          {canMoveColumns && onMoveColumn && (
+            <>
+              <button
+                type="button"
+                onClick={() => onMoveColumn(listId, 'left')}
+                disabled={index === 0}
+                title="Mover coluna para a esquerda"
+                aria-label={`Mover coluna ${group.title} para a esquerda`}
+              >
+                <Icon name="chevronLeft" size={12} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onMoveColumn(listId, 'right')}
+                disabled={index === total - 1}
+                title="Mover coluna para a direita"
+                aria-label={`Mover coluna ${group.title} para a direita`}
+              >
+                <Icon name="chevronRight" size={12} />
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => onToggleCollapse(group.key)}
+            title={`Recolher coluna ${group.title}`}
+            aria-label={`Recolher coluna ${group.title}`}
+          >
+            <Icon name="collapse" size={12} />
+          </button>
+        </div>
+        {showBoardSubtitle && group.subtitle && (
+          <span className="sdo-kanban-column__board">{group.subtitle}</span>
         )}
-        {group.subtitle && <span className="sdo-kanban-column__board">{group.subtitle}</span>}
       </header>
       <div className="sdo-kanban-column__body">
-        {group.cards.map((card) => (
+        {visibleCards.map((card) => (
           <KanbanCard
             key={card.id}
             card={card}
@@ -317,6 +394,26 @@ const KanbanColumn = memo(function KanbanColumn({
             onTogglePin={onTogglePin}
           />
         ))}
+        {remaining > 0 && (
+          <div className="sdo-kanban-more">
+            <button
+              type="button"
+              className="sdo-kanban-more__btn"
+              onClick={() => setVisibleLimit((current) => current + PAGE_SIZE)}
+            >
+              Mostrar mais (+{Math.min(PAGE_SIZE, remaining)} · restam {remaining})
+            </button>
+            {remaining > PAGE_SIZE && (
+              <button
+                type="button"
+                className="sdo-kanban-more__all"
+                onClick={() => setVisibleLimit(group.cards.length)}
+              >
+                Mostrar todos ({group.cards.length})
+              </button>
+            )}
+          </div>
+        )}
       </div>
       {onAddCard && (
         <button
@@ -422,6 +519,7 @@ export function KanbanBoard({
   groups,
   catalog,
   pinned,
+  showBoardSubtitle = true,
   onChanged,
   onRemoved,
   onToggleLabel,
@@ -441,6 +539,20 @@ export function KanbanBoard({
     useSensor(KeyboardSensor, { coordinateGetter: columnKeyboardCoordinateGetter }),
   );
   const [activeCard, setActiveCard] = useState<TrelloCard | null>(null);
+  const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(() => loadCollapsedColumns());
+
+  useEffect(() => {
+    saveCollapsedColumns(collapsedKeys);
+  }, [collapsedKeys]);
+
+  const toggleCollapse = (groupKey: string) => {
+    setCollapsedKeys((previous) => {
+      const next = new Set(previous);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  };
 
   const collisionDetection: CollisionDetection = (args) => {
     const pointer = pointerWithin(args);
@@ -479,6 +591,9 @@ export function KanbanBoard({
             index={index}
             total={groups.length}
             canMoveColumns={canMoveColumns}
+            showBoardSubtitle={showBoardSubtitle}
+            collapsed={collapsedKeys.has(group.key)}
+            onToggleCollapse={toggleCollapse}
             onMoveColumn={onMoveColumn}
             onAddCard={onAddCard}
             onRenameList={onRenameList}
