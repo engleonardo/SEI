@@ -22,6 +22,7 @@ export interface CardStackProps {
   activeLabels?: string[];
   descriptionExpanded?: boolean;
   dangerStart?: boolean;
+  defaultCardName?: string;
   emptyMessage?: ReactNode;
   onToggleLabel?: (labelId: string) => void;
   onReload: () => void;
@@ -44,6 +45,7 @@ export function CardStack({
   activeLabels,
   descriptionExpanded = false,
   dangerStart = false,
+  defaultCardName,
   emptyMessage,
   onToggleLabel,
   onReload,
@@ -150,6 +152,7 @@ export function CardStack({
       {showCreate && (
         <CreateCardDialog
           processNumber={processNumber}
+          defaultName={defaultCardName}
           onClose={() => setShowCreate(false)}
           onCreated={(card) => onAdded([card])}
         />

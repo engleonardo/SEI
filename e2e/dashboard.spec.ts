@@ -196,7 +196,13 @@ test('dashboard é a página inicial, filtra por etiqueta/tipo e edita cartão i
     // Total vinculado limpa os filtros sem sair do quadro atual.
     await dashboard.locator('.sdo-metric--total').click();
     await expect(overdueMetric).not.toHaveClass(/sdo-metric--active/);
-    await expect(dashboard.getByRole('combobox', { name: 'Quadro' })).toHaveValue('board-1');
+    const boardCombo = dashboard.getByRole('combobox', { name: 'Quadro' });
+    await expect(boardCombo).toHaveAttribute('data-value', 'board-1');
+    await boardCombo.click();
+    await expect(dashboard.getByRole('option', { name: 'Todos os quadros' })).toBeVisible();
+    await expect(dashboard.getByRole('button', { name: 'Adicionar novo quadro' })).toBeVisible();
+    await dashboard.keyboard.press('Escape');
+    await expect(dashboard.getByRole('listbox', { name: 'Quadros disponíveis' })).toHaveCount(0);
     await overdueMetric.click();
     await expect(overdueMetric).toHaveClass(/sdo-metric--active/);
     await overdueMetric.click();

@@ -145,6 +145,19 @@ describe('date and label helpers', () => {
     expect(iso).not.toBeNull();
     expect(new Date(iso as string).getDate()).toBe(26);
     expect(toDateInputValue(iso)).toBe('2026-10-26');
+    expect(fromDateInputValue('26/10/2026')).toBe(iso);
+    expect(fromDateInputValue('31/02/2026')).toBeNull();
+  });
+
+  it('formata e converte datas no padrão dd/mm/aaaa sem desvio de fuso', async () => {
+    const { brToIsoDate, formatDateBR, isoToBrDate } = await import('./utils');
+    expect(isoToBrDate('2026-12-29')).toBe('29/12/2026');
+    expect(formatDateBR('2026-12-29')).toBe('29/12/2026');
+    expect(formatDateBR('29/12/2026')).toBe('29/12/2026');
+    expect(brToIsoDate('29/12/2026')).toBe('2026-12-29');
+    expect(brToIsoDate('2026-12-29')).toBe('2026-12-29');
+    expect(brToIsoDate('31/02/2026')).toBeNull();
+    expect(brToIsoDate('99/99/2026')).toBeNull();
   });
 
   it('mapeia as 30 cores oficiais do Trello', () => {

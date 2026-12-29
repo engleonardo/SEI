@@ -4,6 +4,7 @@ import { callRpc, errorMessage } from '../../../core/messaging/client';
 import { Icon } from '../../icons';
 import { showToast } from '../../toast';
 import { fromDateInputValue, toDateInputValue } from '../../utils';
+import { DateInput } from '../DateInput';
 import { Modal } from '../Modal';
 import { Spinner } from '../common';
 
@@ -90,24 +91,19 @@ export function DueDialog({
         <div className="sf-create__grid">
           <div className="sf-field">
             <label htmlFor="sf-start-date">Início (opcional)</label>
-            <input
+            <DateInput
               id="sf-start-date"
-              type="date"
-              className="sf-input"
               value={start}
-              onChange={(event) => setStart(event.target.value)}
+              onChange={setStart}
               disabled={busy}
             />
           </div>
           <div className="sf-field">
             <label htmlFor="sf-due-date">Vencimento (opcional)</label>
-            <input
+            <DateInput
               id="sf-due-date"
-              type="date"
-              className="sf-input"
               value={due}
-              onChange={(event) => {
-                const value = event.target.value;
+              onChange={(value) => {
                 setDue(value);
                 if (!value) setComplete(false);
               }}

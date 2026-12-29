@@ -3,6 +3,7 @@ import type { TrelloCard, TrelloComment } from '../../../core/domain/types';
 import { callRpc, errorMessage } from '../../../core/messaging/client';
 import { Icon } from '../../icons';
 import { showToast } from '../../toast';
+import { formatDateTimeBR } from '../../utils';
 import { CardDescription } from '../CardDescription';
 import { ErrorState, Spinner } from '../common';
 import { Modal } from '../Modal';
@@ -10,7 +11,7 @@ import { Modal } from '../Modal';
 function formatCommentDate(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  return formatDateTimeBR(date);
 }
 
 export function CommentsDialog({

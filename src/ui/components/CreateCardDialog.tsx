@@ -17,6 +17,7 @@ import {
   TRELLO_LABEL_COLORS,
 } from '../utils';
 import { Modal } from './Modal';
+import { DateInput } from './DateInput';
 import { ErrorState, Spinner } from './common';
 import { DescriptionEditor } from './DescriptionEditor';
 
@@ -85,7 +86,7 @@ export function CreateCardDialog({
     if (!settings) return;
     let active = true;
     setLoadingBoards(true);
-    callRpc('trello:boards', { fresh: true })
+    callRpc('trello:boards', { fresh: false })
       .then((value) => {
         if (!active) return;
         const items = Array.isArray(value) ? value : [];
@@ -118,7 +119,7 @@ export function CreateCardDialog({
     }
     let active = true;
     setLoadingLists(true);
-    callRpc('trello:lists', { boardId, fresh: true })
+    callRpc('trello:lists', { boardId, fresh: false })
       .then((value) => {
         if (!active) return;
         const items = Array.isArray(value) ? value : [];
@@ -149,7 +150,7 @@ export function CreateCardDialog({
     }
     let active = true;
     setLoadingLabels(true);
-    callRpc('trello:board-labels', { boardId, fresh: true })
+    callRpc('trello:board-labels', { boardId, fresh: false })
       .then((value) => {
         if (!active) return;
         setLabels(Array.isArray(value) ? value : []);
@@ -380,23 +381,19 @@ export function CreateCardDialog({
             </div>
             <div className="sf-field">
               <label htmlFor="sf-create-start">Início (opcional)</label>
-              <input
+              <DateInput
                 id="sf-create-start"
-                type="date"
-                className="sf-input"
                 value={start}
-                onChange={(event) => setStart(event.target.value)}
+                onChange={setStart}
                 disabled={busy}
               />
             </div>
             <div className="sf-field">
               <label htmlFor="sf-create-due">Término (opcional)</label>
-              <input
+              <DateInput
                 id="sf-create-due"
-                type="date"
-                className="sf-input"
                 value={due}
-                onChange={(event) => setDue(event.target.value)}
+                onChange={setDue}
                 disabled={busy}
               />
             </div>

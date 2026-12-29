@@ -3,13 +3,18 @@ export type RuleTriggerType =
   | 'completed'
   | 'reopened'
   | 'enterList'
+  | 'leaveList'
   | 'enterAnyList'
   | 'seiUpdated'
+  | 'seiAssigned'
+  | 'seiMarkerAdded'
   | 'labelAdded'
   | 'labelRemoved'
   | 'checklistCompleted'
+  | 'dueDateChanged'
   | 'dueSoon'
-  | 'overdue';
+  | 'overdue'
+  | 'staleDays';
 
 /** Condição de prazo avaliada junto com o gatilho. */
 export type RuleDueState = 'any' | 'overdue' | 'today' | 'soon' | 'none' | 'complete';
@@ -31,14 +36,16 @@ export type RuleMemberState = 'any' | 'assigned' | 'unassigned' | 'specific';
 
 export interface RuleTrigger {
   type: RuleTriggerType;
-  /** Lista do quadro da regra que dispara `enterList` ou filtra os demais gatilhos. */
+  /** Lista do quadro da regra que dispara `enterList`/`leaveList` ou filtra os demais gatilhos. */
   listId?: string;
-  /** Múltiplas listas aceitas pelo gatilho (ex.: `enterList` ou filtro de escopo). */
+  /** Múltiplas listas aceitas pelo gatilho (ex.: `enterList`, `leaveList` ou filtro de escopo). */
   listIds?: string[];
   /** Etiqueta específica para `labelAdded`/`labelRemoved` (vazio = qualquer etiqueta). */
   triggerLabelId?: string;
   /** Dias de antecedência para o gatilho `dueSoon` (padrão 2). */
   dueWithinDays?: number;
+  /** Dias sem atividade para o gatilho `staleDays` (padrão 7). */
+  staleDays?: number;
   /** Como combinar múltiplas condições extras: todas (`all`/E, padrão) ou qualquer uma (`any`/OU). */
   matchMode?: RuleConditionMatchMode;
   /** Etiquetas exigidas no cartão para o gatilho. Vazio/ausente = sem condição. */
@@ -71,6 +78,7 @@ export interface RuleTrigger {
 
 export type RuleActionType =
   | 'moveToList'
+  | 'moveToPreviousList'
   | 'moveToBoard'
   | 'moveToTop'
   | 'moveToBottom'
@@ -154,17 +162,23 @@ export const RULE_TRIGGER_LABELS: Record<RuleTriggerType, string> = {
   completed: 'Ao concluir o cartão',
   reopened: 'Ao reabrir o cartão',
   enterList: 'Ao entrar na lista',
+  leaveList: 'Ao sair da lista',
   enterAnyList: 'Ao entrar em qualquer lista',
   seiUpdated: 'Quando o processo SEI for atualizado',
+  seiAssigned: 'Quando a atribuição mudar no SEI',
+  seiMarkerAdded: 'Quando um marcador for adicionado no SEI',
   labelAdded: 'Ao adicionar etiqueta',
   labelRemoved: 'Ao remover etiqueta',
   checklistCompleted: 'Ao concluir checklist inteira',
+  dueDateChanged: 'Quando o prazo for definido ou alterado',
   dueSoon: 'Quando o prazo estiver próximo',
   overdue: 'Quando o cartão vencer',
+  staleDays: 'Quando ficar parado sem atividade',
 };
 
 export const RULE_ACTION_LABELS: Record<RuleActionType, string> = {
   moveToList: 'Mover para a lista',
+  moveToPreviousList: 'Voltar para a lista de origem',
   moveToBoard: 'Mover para outro quadro',
   moveToTop: 'Mover para o topo',
   moveToBottom: 'Mover para o fim',
@@ -202,6 +216,9 @@ export const MAX_DATE_OFFSET_DAYS = 3650;
 
 export const MAX_DUE_SOON_DAYS = 365;
 export const DEFAULT_DUE_SOON_DAYS = 2;
+
+export const MAX_STALE_DAYS = 365;
+export const DEFAULT_STALE_DAYS = 7;
 
 export const RULE_COMMENT_PLACEHOLDERS = [
   '{processo}',
@@ -370,6 +387,14 @@ export function ruleIssue(rule: Rule): string | null {
     return 'Escolha mover para uma lista ou para outro quadro, não os dois.';
   }
 
+  const previousListMoves = rule.actions.filter((action) => action.type === 'moveToPreviousList');
+  if (previousListMoves.length > 1) {
+    return 'Use apenas uma ação de voltar para a lista de origem por regra.';
+  }
+  if (previousListMoves.length > 0 && (moves.length > 0 || boardMoves.length > 0)) {
+    return 'Escolha voltar para a lista de origem ou mover para uma lista/quadro fixo, não os dois.';
+  }
+
   if (
     rule.actions.some((action) => action.type === 'moveToTop') &&
     rule.actions.some((action) => action.type === 'moveToBottom')
@@ -422,11 +447,21 @@ export function ruleIssue(rule: Rule): string | null {
   if (rule.trigger.type === 'enterList' && triggerListIds(rule).length === 0) {
     return 'Escolha a lista que dispara a regra.';
   }
+  if (rule.trigger.type === 'leaveList' && triggerListIds(rule).length === 0) {
+    return 'Escolha a lista de saída que dispara a regra.';
+  }
 
   if (rule.trigger.type === 'dueSoon') {
     const within = rule.trigger.dueWithinDays ?? DEFAULT_DUE_SOON_DAYS;
     if (!Number.isFinite(within) || within < 0 || within > MAX_DUE_SOON_DAYS) {
       return `Use entre 0 e ${MAX_DUE_SOON_DAYS} dias para o aviso de prazo próximo.`;
+    }
+  }
+
+  if (rule.trigger.type === 'staleDays') {
+    const days = rule.trigger.staleDays ?? DEFAULT_STALE_DAYS;
+    if (!Number.isFinite(days) || days < 1 || days > MAX_STALE_DAYS) {
+      return `Use entre 1 e ${MAX_STALE_DAYS} dias sem atividade.`;
     }
   }
 
@@ -741,11 +776,15 @@ export interface RuleEvent {
     | 'reopened'
     | 'moved'
     | 'seiUpdated'
+    | 'seiAssigned'
+    | 'seiMarkerAdded'
     | 'labelAdded'
     | 'labelRemoved'
     | 'checklistCompleted'
+    | 'dueDateChanged'
     | 'dueSoon'
-    | 'overdue';
+    | 'overdue'
+    | 'staleDays';
   fromListId?: string | null;
   toListId?: string | null;
   labelId?: string | null;
@@ -969,6 +1008,18 @@ function isOverdue(
   return startOfLocalDay(due) < startOfLocalDay(now);
 }
 
+export function isCardStale(
+  card: { lastActivity?: string | null; dueComplete?: boolean; closed?: boolean },
+  days: number,
+  now: Date,
+): boolean {
+  if (card.dueComplete || card.closed || !card.lastActivity) return false;
+  const last = new Date(card.lastActivity);
+  if (Number.isNaN(last.getTime())) return false;
+  const safeDays = Math.max(1, Math.min(MAX_STALE_DAYS, Math.trunc(days)));
+  return now.getTime() - last.getTime() >= safeDays * 86_400_000;
+}
+
 function normalizeText(value: string | undefined | null): string {
   return (value ?? '')
     .trim()
@@ -994,6 +1045,8 @@ export interface EvaluatableRuleCard {
   idMembers?: string[];
   due?: string | null;
   dueComplete?: boolean;
+  closed?: boolean;
+  lastActivity?: string | null;
   hasChecklist?: boolean;
   checklistItems?: number;
   checklistChecked?: number;
@@ -1236,6 +1289,13 @@ export function ruleMatches(
         (event.kind === 'moved' || event.kind === 'created') &&
         matchesListFilter(rule, event.toListId)
       );
+    case 'leaveList':
+      return (
+        event.kind === 'moved' &&
+        Boolean(event.fromListId) &&
+        event.fromListId !== event.toListId &&
+        matchesListFilter(rule, event.fromListId)
+      );
     case 'enterAnyList':
       return (
         (event.kind === 'moved' || event.kind === 'created') &&
@@ -1244,6 +1304,10 @@ export function ruleMatches(
       );
     case 'seiUpdated':
       return event.kind === 'seiUpdated' && matchesListFilter(rule, card.idList);
+    case 'seiAssigned':
+      return event.kind === 'seiAssigned' && matchesListFilter(rule, card.idList);
+    case 'seiMarkerAdded':
+      return event.kind === 'seiMarkerAdded' && matchesListFilter(rule, card.idList);
     case 'labelAdded':
       return (
         event.kind === 'labelAdded' &&
@@ -1258,6 +1322,8 @@ export function ruleMatches(
       );
     case 'checklistCompleted':
       return event.kind === 'checklistCompleted' && matchesListFilter(rule, card.idList);
+    case 'dueDateChanged':
+      return event.kind === 'dueDateChanged' && matchesListFilter(rule, card.idList);
     case 'dueSoon':
       return (
         event.kind === 'dueSoon' &&
@@ -1269,6 +1335,12 @@ export function ruleMatches(
         event.kind === 'overdue' &&
         matchesListFilter(rule, card.idList) &&
         isOverdue(card, context.now ?? new Date())
+      );
+    case 'staleDays':
+      return (
+        event.kind === 'staleDays' &&
+        matchesListFilter(rule, card.idList) &&
+        isCardStale(card, rule.trigger.staleDays ?? DEFAULT_STALE_DAYS, context.now ?? new Date())
       );
     default:
       return false;
@@ -1355,6 +1427,13 @@ export interface RuleCommentContext {
   now?: Date;
 }
 
+function formatBrDate(date: Date): string {
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const year = date.getFullYear();
+  return `${day}/${month}/${year}`;
+}
+
 /** Troca os marcadores do comentário/texto pelos dados do cartão e processo SEI. */
 export function renderRuleComment(text: string, context: RuleCommentContext = {}): string {
   const now = context.now ?? new Date();
@@ -1362,7 +1441,7 @@ export function renderRuleComment(text: string, context: RuleCommentContext = {}
   if (context.due) {
     const dueDate = new Date(context.due);
     if (!Number.isNaN(dueDate.getTime())) {
-      formattedDue = dueDate.toLocaleDateString('pt-BR');
+      formattedDue = formatBrDate(dueDate);
     }
   }
   const values: Record<string, string> = {
@@ -1378,7 +1457,7 @@ export function renderRuleComment(text: string, context: RuleCommentContext = {}
     atribuido: context.assignee ?? '',
     prazo: formattedDue,
     etiquetas: (context.labelNames ?? []).join(', '),
-    data: now.toLocaleDateString('pt-BR'),
+    data: formatBrDate(now),
     hora: now.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
   };
   return text
@@ -1453,6 +1532,9 @@ export function ruleWouldChange(rule: Rule, card: RuleCardState, now = new Date(
     if (action.type === 'moveToList' && action.listId) {
       if (card.idList !== action.listId) return true;
       continue;
+    }
+    if (action.type === 'moveToPreviousList') {
+      return true;
     }
     if (action.type === 'moveToBoard' && action.targetBoardId && action.targetListId) {
       if (card.idBoard !== action.targetBoardId || card.idList !== action.targetListId) return true;
@@ -1551,6 +1633,13 @@ export function describeRuleActionsForCard(
     if (action.type === 'moveToList' && action.listId && card.idList !== action.listId) {
       const list = context.listNames?.[action.listId] ?? 'outra lista';
       changes.push(`Mover para "${list}"`);
+    } else if (action.type === 'moveToPreviousList') {
+      const fallback = action.listId ? context.listNames?.[action.listId] : undefined;
+      changes.push(
+        fallback
+          ? `Voltar para a lista de origem (ou "${fallback}")`
+          : 'Voltar para a lista de origem',
+      );
     } else if (
       action.type === 'moveToBoard' &&
       action.targetBoardId &&
@@ -1627,7 +1716,7 @@ export function describeRuleActionsForCard(
 /**
  * Usado pelo "Aplicar agora": a regra só age nos cartões que já estão na
  * condição do gatilho neste momento. Nunca aplica a ação em massa sem isso.
- * Regras de criação não têm condição retroativa, então nunca entram aqui.
+ * Regras de criação e saída de lista são transitórias, então nunca entram aqui.
  */
 export function ruleAppliesNow(
   rule: Rule,
@@ -1642,6 +1731,7 @@ export function ruleAppliesNow(
   const now = options.now ?? new Date();
   switch (rule.trigger.type) {
     case 'created':
+    case 'leaveList':
       return false;
     case 'completed':
       return card.dueComplete && matchesListFilter(rule, card.idList);
@@ -1653,6 +1743,16 @@ export function ruleAppliesNow(
       return matchesListFilter(rule, card.idList);
     case 'seiUpdated':
       return Boolean(options.seiUnread) && matchesListFilter(rule, card.idList);
+    case 'seiAssigned':
+      return (
+        (options.processRecords ?? []).some((record) => Boolean(record.assignee?.trim())) &&
+        matchesListFilter(rule, card.idList)
+      );
+    case 'seiMarkerAdded':
+      return (
+        (options.processRecords ?? []).some((record) => (record.markers?.length ?? 0) > 0) &&
+        matchesListFilter(rule, card.idList)
+      );
     case 'labelAdded':
       return (
         matchesListFilter(rule, card.idList) &&
@@ -1673,6 +1773,8 @@ export function ruleAppliesNow(
         (card.checklistItems ?? 0) > 0 &&
         (card.checklistChecked ?? 0) >= (card.checklistItems ?? 0)
       );
+    case 'dueDateChanged':
+      return Boolean(card.due) && matchesListFilter(rule, card.idList);
     case 'dueSoon':
       return (
         matchesListFilter(rule, card.idList) &&
@@ -1680,6 +1782,11 @@ export function ruleAppliesNow(
       );
     case 'overdue':
       return matchesListFilter(rule, card.idList) && isOverdue(card, now);
+    case 'staleDays':
+      return (
+        matchesListFilter(rule, card.idList) &&
+        isCardStale(card, rule.trigger.staleDays ?? DEFAULT_STALE_DAYS, now)
+      );
     default:
       return false;
   }

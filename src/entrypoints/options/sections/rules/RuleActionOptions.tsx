@@ -54,6 +54,26 @@ export function RuleActionOptions({
     );
   }
 
+  if (action.type === 'moveToPreviousList') {
+    return (
+      <select
+        className="sfo-select"
+        value={action.listId ?? ''}
+        onChange={(event) => onUpdate({ listId: event.target.value || undefined })}
+        disabled={!rule.boardId}
+        aria-label="Lista alternativa caso não haja origem registrada"
+        title="Opcional: usada somente se o cartão ainda não tiver lista anterior registrada"
+      >
+        <option value="">Sem lista alternativa (só mover se houver origem)</option>
+        {boardLists.map((list) => (
+          <option key={list.id} value={list.id}>
+            Se não houver origem: {list.name}
+          </option>
+        ))}
+      </select>
+    );
+  }
+
   if (action.type === 'moveToBoard') {
     const targetLists = action.targetBoardId ? (listsByBoard[action.targetBoardId] ?? []) : [];
     return (

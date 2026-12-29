@@ -25,7 +25,7 @@ export function formatDue(due: string | null, dueComplete = false): DueInfo | nu
   const date = new Date(due);
   if (Number.isNaN(date.getTime())) return null;
 
-  const formatted = date.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const formatted = formatDateBR(date);
 
   if (dueComplete) {
     return { label: `Concluído · ${formatted}`, tone: 'success' };
@@ -56,9 +56,75 @@ export function toDateInputValue(due: string | null): string {
 
 export function fromDateInputValue(value: string): string | null {
   if (!value) return null;
-  const [year, month, day] = value.split('-').map(Number);
+  const iso = brToIsoDate(value);
+  if (!iso) return null;
+  const [year, month, day] = iso.split('-').map(Number);
   if (!year || !month || !day) return null;
   return new Date(year, month - 1, day, 12, 0, 0, 0).toISOString();
+}
+
+export function isoToBrDate(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const match = iso.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return '';
+  return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(year, month - 1, day);
+  return (
+    check.getFullYear() === year &&
+    check.getMonth() === month - 1 &&
+    check.getDate() === day
+  );
+}
+
+export function brToIsoDate(input: string | null | undefined): string | null {
+  if (!input) return null;
+  const trimmed = input.trim();
+  const br = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (br) {
+    const day = Number(br[1]);
+    const month = Number(br[2]);
+    const year = Number(br[3]);
+    if (!isValidCalendarDate(year, month, day)) return null;
+    return `${br[3]}-${br[2]}-${br[1]}`;
+  }
+  const iso = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    const day = Number(iso[3]);
+    if (!isValidCalendarDate(year, month, day)) return null;
+    return `${iso[1]}-${iso[2]}-${iso[3]}`;
+  }
+  return null;
+}
+
+export function formatDateBR(value: string | number | Date | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'string') {
+    const dateOnly = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (dateOnly) return `${dateOnly[3]}/${dateOnly[2]}/${dateOnly[1]}`;
+    const brOnly = value.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (brOnly) return value.trim();
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return typeof value === 'string' ? value : '';
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const year = date.getFullYear();
+  return `${day}/${month}/${year}`;
+}
+
+export function formatDateTimeBR(value: string | number | Date | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '';
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return typeof value === 'string' ? value : '';
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${formatDateBR(date)} ${hours}:${minutes}`;
 }
 
 /**

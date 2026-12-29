@@ -23,6 +23,7 @@ import { Icon } from '../icons';
 import { showToast } from '../toast';
 import { classNames, fromDateInputValue, labelColorHex, labelTextColor } from '../utils';
 import { ErrorState, Spinner } from './common';
+import { DateInput } from './DateInput';
 import { Modal } from './Modal';
 
 export interface BulkImportModalProps {
@@ -401,12 +402,10 @@ export function BulkImportModal({
               </div>
               <div className="sf-field">
                 <label htmlFor="sf-import-due">Prazo (opcional)</label>
-                <input
+                <DateInput
                   id="sf-import-due"
-                  type="date"
-                  className="sf-input"
                   value={due}
-                  onChange={(event) => setDue(event.target.value)}
+                  onChange={setDue}
                   disabled={running}
                 />
               </div>

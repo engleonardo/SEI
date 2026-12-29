@@ -37,11 +37,16 @@ export interface RpcMap {
   'sync:config': { payload: { force?: boolean } | undefined; result: SyncResult };
   'settings:clear-cache': { payload: undefined; result: { cleared: true } };
   'settings:export': {
-    payload: { includeCredentials: boolean; includeRules?: boolean };
+    payload: { includeCredentials: boolean; includeRules?: boolean; includeTemplates?: boolean };
     result: SettingsBackup;
   };
   'settings:import': {
-    payload: { data: unknown; importRules?: boolean; strategy?: 'create' | 'existing' };
+    payload: {
+      data: unknown;
+      importRules?: boolean;
+      importTemplates?: boolean;
+      strategy?: 'create' | 'existing';
+    };
     result: ImportResult;
   };
   'options:open': { payload: { tab?: string } | undefined; result: undefined };

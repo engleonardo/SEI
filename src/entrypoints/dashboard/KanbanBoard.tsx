@@ -27,11 +27,11 @@ import { classNames } from '../../ui/utils';
 import { DashboardCard } from './DashboardCard';
 import type { CardGroup } from './model';
 
-const COLLAPSED_COLUMNS_KEY = 'sei-flow:dashboard:kanban-collapsed:v1';
+export const COLLAPSED_COLUMNS_KEY = 'sei-flow:dashboard:kanban-collapsed:v1';
 const INITIAL_VISIBLE_CARDS = 25;
 const PAGE_SIZE = 25;
 
-function loadCollapsedColumns(): Set<string> {
+export function loadCollapsedColumns(): Set<string> {
   try {
     const raw = window.localStorage.getItem(COLLAPSED_COLUMNS_KEY);
     if (!raw) return new Set();
@@ -43,7 +43,7 @@ function loadCollapsedColumns(): Set<string> {
   }
 }
 
-function saveCollapsedColumns(keys: Set<string>): void {
+export function saveCollapsedColumns(keys: Set<string>): void {
   try {
     window.localStorage.setItem(COLLAPSED_COLUMNS_KEY, JSON.stringify(Array.from(keys)));
   } catch {
@@ -104,6 +104,8 @@ interface KanbanBoardProps {
   canManageLists?: boolean;
   onRenameList?: (listId: string, name: string) => Promise<void>;
   onCreateList?: (name: string) => Promise<void>;
+  collapsedKeys?: Set<string>;
+  onToggleCollapse?: (groupKey: string) => void;
 }
 
 function listIdFromGroup(group: CardGroup): string {
@@ -532,6 +534,8 @@ export function KanbanBoard({
   canManageLists = false,
   onRenameList,
   onCreateList,
+  collapsedKeys: controlledCollapsedKeys,
+  onToggleCollapse: controlledOnToggleCollapse,
 }: KanbanBoardProps) {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -539,14 +543,21 @@ export function KanbanBoard({
     useSensor(KeyboardSensor, { coordinateGetter: columnKeyboardCoordinateGetter }),
   );
   const [activeCard, setActiveCard] = useState<TrelloCard | null>(null);
-  const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(() => loadCollapsedColumns());
+  const [internalCollapsedKeys, setInternalCollapsedKeys] = useState<Set<string>>(() =>
+    loadCollapsedColumns(),
+  );
+  const collapsedKeys = controlledCollapsedKeys ?? internalCollapsedKeys;
 
   useEffect(() => {
-    saveCollapsedColumns(collapsedKeys);
-  }, [collapsedKeys]);
+    if (!controlledCollapsedKeys) saveCollapsedColumns(internalCollapsedKeys);
+  }, [controlledCollapsedKeys, internalCollapsedKeys]);
 
   const toggleCollapse = (groupKey: string) => {
-    setCollapsedKeys((previous) => {
+    if (controlledOnToggleCollapse) {
+      controlledOnToggleCollapse(groupKey);
+      return;
+    }
+    setInternalCollapsedKeys((previous) => {
       const next = new Set(previous);
       if (next.has(groupKey)) next.delete(groupKey);
       else next.add(groupKey);

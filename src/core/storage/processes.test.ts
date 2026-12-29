@@ -173,4 +173,46 @@ describe('catálogo de processos do SEI', () => {
       markers: ['Prioritário', 'Licitação'],
     });
   });
+
+  it('sinaliza assignedChanged e markersAdded apenas para processos já conhecidos', async () => {
+    const first = await upsertProcessRecords([
+      {
+        number: PROCESS,
+        assignee: 'ana',
+        markers: ['Inicial'],
+      },
+    ]);
+    expect(first.assignedChanged).toEqual([]);
+    expect(first.markersAdded).toEqual([]);
+
+    const same = await upsertProcessRecords([
+      {
+        number: PROCESS,
+        assignee: 'ana',
+        markers: ['inicial'],
+      },
+    ]);
+    expect(same.assignedChanged).toEqual([]);
+    expect(same.markersAdded).toEqual([]);
+
+    const updated = await upsertProcessRecords([
+      {
+        number: PROCESS,
+        assignee: 'carlos',
+        markers: ['Inicial', 'Urgente'],
+      },
+    ]);
+    expect(updated.assignedChanged).toEqual([PROCESS]);
+    expect(updated.markersAdded).toEqual([PROCESS]);
+
+    const withoutNew = await upsertProcessRecords([
+      {
+        number: PROCESS,
+        assignee: 'carlos',
+        markers: ['Inicial'],
+      },
+    ]);
+    expect(withoutNew.assignedChanged).toEqual([]);
+    expect(withoutNew.markersAdded).toEqual([]);
+  });
 });

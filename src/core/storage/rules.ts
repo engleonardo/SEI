@@ -1,8 +1,10 @@
 import { browser } from 'wxt/browser';
 import {
   DEFAULT_DUE_SOON_DAYS,
+  DEFAULT_STALE_DAYS,
   MAX_DATE_OFFSET_DAYS,
   MAX_DUE_SOON_DAYS,
+  MAX_STALE_DAYS,
   defaultRules,
   isValidRuleTime,
   newRuleId,
@@ -26,6 +28,7 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const ACTION_TYPES: ReadonlySet<RuleActionType> = new Set([
   'moveToList',
+  'moveToPreviousList',
   'moveToBoard',
   'moveToTop',
   'moveToBottom',
@@ -58,13 +61,18 @@ const TRIGGER_TYPES: ReadonlySet<RuleTriggerType> = new Set([
   'completed',
   'reopened',
   'enterList',
+  'leaveList',
   'enterAnyList',
   'seiUpdated',
+  'seiAssigned',
+  'seiMarkerAdded',
   'labelAdded',
   'labelRemoved',
   'checklistCompleted',
+  'dueDateChanged',
   'dueSoon',
   'overdue',
+  'staleDays',
 ]);
 
 const KNOWN_RULE_KEYS = new Set(['id', 'name', 'enabled', 'boardId', 'trigger', 'actions', 'requiresSeiLink']);
@@ -74,6 +82,7 @@ const KNOWN_TRIGGER_KEYS = new Set([
   'listIds',
   'triggerLabelId',
   'dueWithinDays',
+  'staleDays',
   'matchMode',
   'labelIds',
   'excludeLabelIds',
@@ -260,6 +269,13 @@ function sanitizeRule(value: unknown): Rule | null {
         ? DEFAULT_DUE_SOON_DAYS
         : undefined;
 
+  const staleDays =
+    typeof trigger.staleDays === 'number' && Number.isFinite(trigger.staleDays)
+      ? Math.max(1, Math.min(MAX_STALE_DAYS, Math.trunc(trigger.staleDays)))
+      : triggerType === 'staleDays'
+        ? DEFAULT_STALE_DAYS
+        : undefined;
+
   return {
     ...extraRule,
     id: typeof rule.id === 'string' && rule.id ? rule.id : newRuleId(),
@@ -276,6 +292,7 @@ function sanitizeRule(value: unknown): Rule | null {
           ? trigger.triggerLabelId.trim()
           : undefined,
       dueWithinDays,
+      staleDays,
       matchMode:
         trigger.matchMode === 'any' ? 'any' : trigger.matchMode === 'all' ? 'all' : undefined,
       labelIds: sanitizeStringArray(trigger.labelIds),

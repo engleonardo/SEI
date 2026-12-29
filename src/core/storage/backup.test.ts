@@ -127,4 +127,30 @@ describe('backup das configurações', () => {
     expect(restored[0]?.id).toBe(created?.id);
     expect(restored[0]?.items).toEqual(['Ler os autos', 'Preparar parecer']);
   });
+
+  it('permite exportar e importar modelos de checklist de forma independente das regras', async () => {
+    await saveRules([rule]);
+    const [created] = await saveChecklistTemplate({
+      name: 'Checklist A',
+      items: ['Item 1'],
+    });
+
+    const onlyTemplates = await exportBackup(false, false, true);
+    expect(onlyTemplates.rules).toBeUndefined();
+    expect(onlyTemplates.templates).toHaveLength(1);
+
+    const onlyRules = await exportBackup(false, true, false);
+    expect(onlyRules.rules).toHaveLength(1);
+    expect(onlyRules.templates).toBeUndefined();
+
+    const full = await exportBackup(false, true, true);
+    await deleteChecklistTemplate(created?.id ?? '');
+    const [kept] = await saveChecklistTemplate({ name: 'Atual', items: ['Manter'] });
+
+    const result = await importBackup(full, { importRules: true, importTemplates: false });
+    expect(result.rules).toBe(1);
+    expect(result.templates).toBe(0);
+    const current = await listChecklistTemplates();
+    expect(current.map((item) => item.id)).toEqual([kept?.id]);
+  });
 });

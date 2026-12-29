@@ -1,6 +1,6 @@
 import type { TrelloLabel } from '../../core/domain/types';
 import { Icon } from '../../ui/icons';
-import { labelColorHex, labelTextColor } from '../../ui/utils';
+import { formatDateTimeBR, labelColorHex, labelTextColor } from '../../ui/utils';
 import {
   ACTIVITY_FILTER_OPTIONS,
   DUE_FILTER_OPTIONS,
@@ -67,14 +67,7 @@ export function DashboardFilters({
   showSearch = true,
 }: DashboardFiltersProps) {
   const active = activeFilterCount(filters);
-  const lastVisitLabel = lastVisit
-    ? new Date(lastVisit).toLocaleString('pt-BR', {
-        day: '2-digit',
-        month: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-      })
-    : null;
+  const lastVisitLabel = lastVisit ? formatDateTimeBR(lastVisit) : null;
 
   const toggleLabel = (labelId: string) => {
     const selected = filters.labelIds.includes(labelId);

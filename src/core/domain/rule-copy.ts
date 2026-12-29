@@ -119,9 +119,13 @@ export function copyRulesToBoard(
     const actions: RuleAction[] = [];
     for (const action of rule.actions) {
       if (missing) break;
-      if (action.type === 'moveToList' && action.listId) {
+      if ((action.type === 'moveToList' || action.type === 'moveToPreviousList') && action.listId) {
         const mapped = mapList(action.listId);
         if (!mapped) {
+          if (action.type === 'moveToPreviousList') {
+            actions.push({ ...action, listId: undefined });
+            continue;
+          }
           missing = true;
           break;
         }

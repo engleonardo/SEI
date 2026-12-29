@@ -114,12 +114,21 @@ export async function listProcessRecords(): Promise<ProcessRecord[]> {
 
 export async function upsertProcessRecords(
   records: Array<Partial<ProcessRecord> & { number: string }>,
-): Promise<{ updated: number; total: number; unread: string[]; pending: string[] }> {
+): Promise<{
+  updated: number;
+  total: number;
+  unread: string[];
+  pending: string[];
+  assignedChanged: string[];
+  markersAdded: string[];
+}> {
   const catalog = await getProcessCatalog();
   let updated = 0;
   const now = Date.now();
   const unread: string[] = [];
   const pending: string[] = [];
+  const assignedChanged: string[] = [];
+  const markersAdded: string[] = [];
   const newlySeen: string[] = [];
 
   for (const input of records) {
@@ -153,6 +162,21 @@ export async function upsertProcessRecords(
       input.assignee !== undefined ? sanitized.assignee : previous?.assignee;
     const markers =
       input.markers !== undefined ? sanitized.markers : previous?.markers;
+    if (previous) {
+      const prevAssignee = (previous.assignee ?? '').trim().toLocaleLowerCase('pt-BR');
+      const nextAssignee = (assignee ?? '').trim().toLocaleLowerCase('pt-BR');
+      if (input.assignee !== undefined && nextAssignee && nextAssignee !== prevAssignee) {
+        assignedChanged.push(sanitized.number);
+      }
+      if (input.markers !== undefined && markers && markers.length > 0) {
+        const prevMarkers = new Set(
+          (previous.markers ?? []).map((item) => item.trim().toLocaleLowerCase('pt-BR')),
+        );
+        if (markers.some((item) => !prevMarkers.has(item.trim().toLocaleLowerCase('pt-BR')))) {
+          markersAdded.push(sanitized.number);
+        }
+      }
+    }
     const next: ProcessRecord = {
       ...previous,
       ...sanitized,
@@ -208,7 +232,14 @@ export async function upsertProcessRecords(
     try {
       await browser.storage.local.set({ [PROCESSES_KEY]: trimmed });
     } catch {
-      return { updated: 0, total: Object.keys(catalog).length, unread: [], pending: [] };
+      return {
+        updated: 0,
+        total: Object.keys(catalog).length,
+        unread: [],
+        pending: [],
+        assignedChanged: [],
+        markersAdded: [],
+      };
     }
   }
 
@@ -218,7 +249,7 @@ export async function upsertProcessRecords(
     );
   }
 
-  return { updated, total: Object.keys(catalog).length, unread, pending };
+  return { updated, total: Object.keys(catalog).length, unread, pending, assignedChanged, markersAdded };
 }
 
 /** Processos já vistos, por navegador conta, usados para sincronizar a ciência. */

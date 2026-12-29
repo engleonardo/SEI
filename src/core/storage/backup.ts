@@ -59,6 +59,8 @@ export interface ImportResult {
 export interface ImportOptions {
   /** Quando `false`, as regras atuais são mantidas mesmo que o backup tenha regras. */
   importRules?: boolean;
+  /** Quando `false`, os modelos de checklist atuais são mantidos. Padrão acompanha `importRules` se omitido. */
+  importTemplates?: boolean;
   /** Regras já remapeadas para os quadros/listas/etiquetas de destino. */
   rulesOverride?: Rule[];
 }
@@ -84,6 +86,7 @@ function pickSettings(settings: Settings): Partial<Settings> {
 export async function exportBackup(
   includeCredentials: boolean,
   includeRules = true,
+  includeTemplates = true,
 ): Promise<SettingsBackup> {
   const settings = await getSettings();
   const payload = pickSettings(settings);
@@ -100,6 +103,8 @@ export async function exportBackup(
   };
   if (includeRules) {
     backup.rules = await getRules();
+  }
+  if (includeTemplates) {
     backup.templates = await listChecklistTemplates();
   }
   return backup;
@@ -211,7 +216,8 @@ export async function importBackup(value: unknown, options: ImportOptions = {}):
     }
   }
   // Backups antigos não têm modelos; nesse caso preserva os atuais.
-  if (Array.isArray(data.templates) && options.importRules !== false) {
+  const shouldImportTemplates = options.importTemplates ?? options.importRules !== false;
+  if (Array.isArray(data.templates) && shouldImportTemplates) {
     templates = (await replaceChecklistTemplates(data.templates)).length;
   }
   return { rules, templates, settings };

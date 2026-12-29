@@ -96,7 +96,7 @@ export function RuleTesterModal({
         </>
       }
     >
-      <div className="sfo-tester">
+      <div className="sf-tester">
         <div className="sf-field">
           <label htmlFor="sfo-tester-search">Filtrar cartões do quadro</label>
           <input
@@ -139,8 +139,8 @@ export function RuleTesterModal({
         )}
 
         {result && (
-          <div className="sfo-tester__result">
-            <div className={`sfo-tester__banner${result.matched ? ' is-match' : ' is-skip'}`}>
+          <div className="sf-tester__result">
+            <div className={`sf-tester__banner${result.matched ? ' is-match' : ' is-skip'}`}>
               <Icon name={result.matched ? 'check' : 'alert'} size={14} />
               <strong>
                 {result.matched
@@ -151,7 +151,7 @@ export function RuleTesterModal({
               </strong>
             </div>
 
-            <ul className="sfo-tester__checks">
+            <ul className="sf-tester__checks">
               {result.reasons.map((reason) => (
                 <li key={reason.id} className={reason.passed ? 'is-ok' : 'is-fail'}>
                   <Icon name={reason.passed ? 'check' : 'close'} size={12} />
@@ -161,10 +161,10 @@ export function RuleTesterModal({
               ))}
             </ul>
 
-            <div className="sfo-tester__changes">
+            <div className="sf-tester__changes">
               <strong>Ações previstas:</strong>
               {result.changes.length === 0 ? (
-                <p className="sfo-hint" style={{ margin: 0 }}>
+                <p className="sf-hint" style={{ margin: 0 }}>
                   Nenhuma ação alteraria este cartão.
                 </p>
               ) : (

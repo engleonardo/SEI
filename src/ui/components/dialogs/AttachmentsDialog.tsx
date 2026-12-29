@@ -4,6 +4,7 @@ import type { TrelloAttachment, TrelloCard } from '../../../core/domain/types';
 import { callRpc, errorMessage } from '../../../core/messaging/client';
 import { Icon } from '../../icons';
 import { showToast } from '../../toast';
+import { formatDateBR } from '../../utils';
 import { ConfirmDialog, Modal } from '../Modal';
 import { Spinner } from '../common';
 
@@ -22,7 +23,7 @@ function formatDate(value: string | null | undefined): string {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleDateString('pt-BR');
+  return formatDateBR(date);
 }
 
 function normalizeUrl(value: string): string | null {

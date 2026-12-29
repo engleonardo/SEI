@@ -4,6 +4,7 @@ import {
   type RuleRun,
 } from '../../../../core/domain/rules';
 import { Icon } from '../../../../ui/icons';
+import { formatDateTimeBR } from '../../../../ui/utils';
 
 export function RuleRunsHistory({
   runs,
@@ -22,7 +23,7 @@ export function RuleRunsHistory({
           <Icon name="clock" size={13} />
           Última execução {latest.source === 'auto' ? 'automática' : 'manual'}:{' '}
           <strong>{latest.ruleName}</strong> em {ruleRunCardCount(latest)} cartão(ões) ·{' '}
-          {new Date(latest.at).toLocaleString('pt-BR')}
+          {formatDateTimeBR(latest.at)}
         </span>
         <button type="button" className="sfo-btn sfo-btn--sm" onClick={() => onRequestUndo(latest)}>
           <Icon name="refresh" size={13} />
@@ -36,7 +37,7 @@ export function RuleRunsHistory({
           <ul className="sfo-runs-list">
             {runs.slice(1).map((run) => (
               <li key={run.id}>
-                <span className="sfo-runs-list__time">{new Date(run.at).toLocaleString('pt-BR')}</span>
+                <span className="sfo-runs-list__time">{formatDateTimeBR(run.at)}</span>
                 <strong>{run.ruleName}</strong>
                 <span className="sfo-rule-log__source">
                   {run.source === 'auto' ? 'automática' : 'manual'}

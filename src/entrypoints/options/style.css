@@ -1994,6 +1994,47 @@ a {
   align-items: center;
   gap: 4px;
 }
+.sfo-rule__conditions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.sfo-rule__logic-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  gap: 2px;
+}
+.sfo-rule__logic-toggle button {
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.sfo-rule__logic-toggle button.is-active {
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 14%, transparent));
+  color: var(--accent);
+}
+.sfo-rule__logic-toggle button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.sfo-rule--highlight {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  transition:
+    box-shadow 0.25s ease,
+    border-color 0.25s ease;
+}
 .sfo-rule__inline-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

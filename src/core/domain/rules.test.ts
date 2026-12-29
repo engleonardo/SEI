@@ -6,6 +6,7 @@ import {
   defaultRules,
   describeRuleActionsForCard,
   evaluateRuleConditions,
+  isCardStale,
   isValidRuleTime,
   renderRuleComment,
   ruleAppliesNow,
@@ -950,7 +951,9 @@ describe('regras', () => {
       expect(changes).toContain('Clonar cartão em "Acompanhamento"');
       expect(changes).toContain('Encerrar cadeia de regras');
 
-      expect(RULE_RECIPES.length).toBeGreaterThanOrEqual(8);
+      expect(RULE_RECIPES.length).toBeGreaterThanOrEqual(14);
+      expect(RULE_RECIPES.some((item) => item.id === 'completed-to-done')).toBe(true);
+      expect(RULE_RECIPES.some((item) => item.id === 'reopen-return-origin')).toBe(true);
       for (const recipe of RULE_RECIPES) {
         const instance = instantiateRecipe(
           recipe.id,
@@ -964,6 +967,58 @@ describe('regras', () => {
         expect(ruleIssue(instance!)).toBeNull();
       }
       expect(instantiateRecipe('nao-existe', 'board-1', [], [])).toBeNull();
+    });
+
+    it('avalia leaveList, dueDateChanged, staleDays, seiAssigned, seiMarkerAdded e moveToPreviousList', () => {
+      const leaveRule = rule({
+        trigger: { type: 'leaveList', listId: 'list-1' },
+        actions: [{ type: 'moveToPreviousList' }],
+      });
+      expect(ruleIssue(leaveRule)).toBeNull();
+      expect(ruleIssue(rule({ trigger: { type: 'leaveList' }, actions: [{ type: 'moveToTop' }] }))).not.toBeNull();
+      expect(ruleMatches(leaveRule, { kind: 'moved', fromListId: 'list-1', toListId: 'list-2' }, card)).toBe(true);
+      expect(ruleMatches(leaveRule, { kind: 'moved', fromListId: 'list-2', toListId: 'list-1' }, card)).toBe(false);
+
+      const dueChangedRule = rule({
+        trigger: { type: 'dueDateChanged' },
+        actions: [{ type: 'addComment', text: 'Prazo atualizado' }],
+      });
+      expect(ruleMatches(dueChangedRule, { kind: 'dueDateChanged' }, card)).toBe(true);
+
+      const now = new Date('2026-12-29T12:00:00.000Z');
+      const staleCard = {
+        ...card,
+        lastActivity: new Date(now.getTime() - 8 * 86_400_000).toISOString(),
+        dueComplete: false,
+      };
+      const freshCard = {
+        ...card,
+        lastActivity: new Date(now.getTime() - 2 * 86_400_000).toISOString(),
+        dueComplete: false,
+      };
+      expect(isCardStale(staleCard, 7, now)).toBe(true);
+      expect(isCardStale(freshCard, 7, now)).toBe(false);
+      expect(isCardStale({ ...staleCard, dueComplete: true }, 7, now)).toBe(false);
+
+      const staleRule = rule({
+        trigger: { type: 'staleDays', staleDays: 7 },
+        actions: [{ type: 'addComment', text: 'Parado' }],
+      });
+      expect(ruleIssue(staleRule)).toBeNull();
+      expect(ruleIssue(rule({ trigger: { type: 'staleDays', staleDays: 0 }, actions: [{ type: 'moveToTop' }] }))).not.toBeNull();
+      expect(ruleMatches(staleRule, { kind: 'staleDays' }, staleCard, { now })).toBe(true);
+
+      const assignedRule = rule({
+        trigger: { type: 'seiAssigned' },
+        actions: [{ type: 'addComment', text: 'Atribuído' }],
+      });
+      expect(ruleMatches(assignedRule, { kind: 'seiAssigned' }, card)).toBe(true);
+
+      const markerRule = rule({
+        trigger: { type: 'seiMarkerAdded' },
+        actions: [{ type: 'addComment', text: 'Marcador' }],
+      });
+      expect(ruleMatches(markerRule, { kind: 'seiMarkerAdded' }, card)).toBe(true);
     });
   });
 });

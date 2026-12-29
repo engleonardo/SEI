@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { browser } from 'wxt/browser';
+import type { AuthStatus } from '../../core/auth/session';
 import type { Settings, TrelloBoard } from '../../core/domain/types';
 import { callRpc, errorMessage } from '../../core/messaging/client';
 import { openDashboard } from '../../core/messaging/actions';
-import { hasBroadSiteAccess, requestBroadSiteAccess } from '../../core/activation/permission';
+import {
+  hasBroadSiteAccess,
+  requestBroadSiteAccess,
+  requestOAuthCallbackAccess,
+} from '../../core/activation/permission';
 import { watchSettings } from '../../core/storage/settings';
 import { takeOptionsTarget, watchOptionsTarget } from '../../core/storage/options-target';
 import { BrandMark } from '../../ui/BrandMark';
@@ -99,6 +104,7 @@ function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [boards, setBoards] = useState<TrelloBoard[]>([]);
   const [connected, setConnected] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   const [sitePermission, setSitePermission] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
@@ -225,6 +231,58 @@ function App() {
     },
     [settings],
   );
+
+  const startTrelloLogin = useCallback(async () => {
+    // Em alguns Firefox o host da callback não é liberado só pelo manifest.
+    // O pedido precisa ocorrer no clique, antes de qualquer await.
+    const callbackPromise = requestOAuthCallbackAccess();
+    setAuthBusy(true);
+    try {
+      const callbackAllowed = await callbackPromise;
+      if (!callbackAllowed) {
+        notify({
+          kind: 'warning',
+          text: 'Permita o acesso a engleonardo.github.io para concluir o login do Trello. Se preferir, use APP-KEY/TOKEN.',
+        });
+        return;
+      }
+      await callRpc('auth:start', undefined);
+
+      // O login acontece em outra aba; aguarda a sessão aparecer.
+      const started = Date.now();
+      let status: AuthStatus | null = null;
+      while (Date.now() - started < 3 * 60_000) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1_000));
+        const current = await callRpc('auth:status', undefined);
+        if (current.connected && current.mode === 'oauth') {
+          status = current;
+          break;
+        }
+        if (current.error) throw new Error(current.error);
+      }
+
+      if (!status) {
+        throw new Error(
+          'Tempo esgotado. Se a aba de callback foi aberta, confirme a permissão para engleonardo.github.io ou use APP-KEY/TOKEN.',
+        );
+      }
+
+      notify({
+        kind: 'success',
+        text: status.account ? `Conectado como ${status.account.fullName}.` : 'Login com o Trello concluído.',
+      });
+
+      await save({ skipTrello: false }).catch(() => null);
+      await callRpc('auth:finish', undefined).catch(() => null);
+      const fresh = await callRpc('settings:get', undefined).catch(() => null);
+      await goToNextStep(fresh);
+      void reloadBoards();
+    } catch (cause) {
+      notify({ kind: 'error', text: errorMessage(cause) });
+    } finally {
+      setAuthBusy(false);
+    }
+  }, [goToNextStep, notify, reloadBoards, save]);
 
   const activateSeiSites = useCallback(async () => {
     const granted = (await requestBroadSiteAccess()) || (await hasBroadSiteAccess());
@@ -369,6 +427,8 @@ function App() {
             settings={settings}
             connected={connected}
             sitePermission={sitePermission}
+            connecting={authBusy}
+            onConnect={startTrelloLogin}
             onGo={(next) => setTab(next)}
             onActivateSites={activateSeiSites}
             onSkip={() => void dismissOnboarding('Você pode configurar o restante em Conexão.')}
@@ -411,6 +471,8 @@ function App() {
             reloadBoards={reloadBoards}
             onLoginComplete={goToNextStep}
             onLoggedOut={() => setTab('connection')}
+            onConnect={startTrelloLogin}
+            connecting={authBusy}
           />
         )}
 
@@ -481,16 +543,6 @@ function App() {
         {tab === 'backup' && <BackupSection settings={settings} notify={notify} />}
 
         {tab === 'diagnostics' && <DiagnosticsSection settings={settings} boards={boards} notify={notify} />}
-
-        <div className="sfo-alert sfo-alert--warning">
-          <Icon name="alert" size={16} />
-          <div>
-            <strong>Privacidade e responsabilidade:</strong> o SEI Flow não mantém servidor próprio e não
-            salva dados de usuários fora do seu navegador. Os dados de processos e cartões pertencem ao SEI e
-            ao Trello. O uso é de responsabilidade exclusiva do usuário; o criador não tem ingerência sobre as
-            informações desses sistemas.
-          </div>
-        </div>
 
         <nav className="sfo-global-links" aria-label="Links úteis">
           <span className="sfo-global-links__label">Links úteis</span>

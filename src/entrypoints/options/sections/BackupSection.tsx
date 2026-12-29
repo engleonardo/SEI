@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Settings } from '../../../core/domain/types';
 import { callRpc, errorMessage } from '../../../core/messaging/client';
 import { Icon } from '../../../ui/icons';
+import { formatDateTimeBR } from '../../../ui/utils';
 import { SectionCard, Spinner, type Notice } from './shared';
 
 interface BackupPreview {
@@ -89,17 +90,21 @@ function parseBackup(text: string): BackupPreview {
   };
 }
 
-function previewLines(preview: BackupPreview, importRules: boolean): string[] {
+function previewLines(
+  preview: BackupPreview,
+  importRules: boolean,
+  importTemplates: boolean,
+): string[] {
   return [
     preview.exportedAt
-      ? `Exportado em ${new Date(preview.exportedAt).toLocaleString('pt-BR')}.`
+      ? `Exportado em ${formatDateTimeBR(preview.exportedAt)}.`
       : 'Backup sem data de exportação.',
     `Quadro/lista: ${preview.board || '(não configurado)'} / ${preview.list || '(não configurada)'}.`,
     preview.allSites
       ? 'Sites: todos os sites.'
       : `Sites: ${preview.sites.length ? preview.sites.join(', ') : 'nenhum'}.`,
     `Regras: ${preview.rules}${preview.rules > 0 && !importRules ? ' (as atuais serão mantidas)' : ''}.`,
-    `Modelos de checklist: ${preview.templates}${preview.templates > 0 && !importRules ? ' (os atuais serão mantidos)' : ''}.`,
+    `Modelos de checklist: ${preview.templates}${preview.templates > 0 && !importTemplates ? ' (os atuais serão mantidos)' : ''}.`,
     preview.credentials
       ? 'Credenciais do Trello: incluídas no backup.'
       : 'Credenciais do Trello: não incluídas (as atuais serão mantidas).',
@@ -120,18 +125,41 @@ export function BackupSection({
 }) {
   const [includeCredentials, setIncludeCredentials] = useState(false);
   const [includeRules, setIncludeRules] = useState(true);
+  const [includeTemplates, setIncludeTemplates] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [importText, setImportText] = useState('');
   const [importRules, setImportRules] = useState(true);
+  const [importTemplates, setImportTemplates] = useState(true);
   const [preview, setPreview] = useState<BackupPreview | null>(null);
   const [importing, setImporting] = useState(false);
   const [importStrategy, setImportStrategy] = useState<'create' | 'existing'>('create');
   const [mode, setMode] = useState<'export' | 'import'>('export');
+  const [counts, setCounts] = useState<{ rules: number | null; templates: number | null }>({
+    rules: null,
+    templates: null,
+  });
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      callRpc('rules:list', undefined).then((items) => items.length).catch(() => null),
+      callRpc('checklists:templates', undefined).then((items) => items.length).catch(() => null),
+    ]).then(([rules, templates]) => {
+      if (active) setCounts({ rules, templates });
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const exportSettings = async (mode: 'clipboard' | 'file') => {
     setExporting(true);
     try {
-      const backup = await callRpc('settings:export', { includeCredentials, includeRules });
+      const backup = await callRpc('settings:export', {
+        includeCredentials,
+        includeRules,
+        includeTemplates,
+      });
       const json = JSON.stringify(backup, null, 2);
 
       if (mode === 'clipboard') {
@@ -177,6 +205,7 @@ export function BackupSection({
       const result = await callRpc('settings:import', {
         data: preview.data,
         importRules,
+        importTemplates,
         strategy: importStrategy,
       });
       setPreview(null);
@@ -252,8 +281,8 @@ export function BackupSection({
       >
         <p className="sfo-hint" style={{ margin: 0 }}>
           O backup inclui quadro/lista padrão, sites autorizados, tema, notificações, atualização automática
-          e, se marcado, <strong>todas as regras na ordem atual</strong>. Os dados de cartões e processos não
-          entram no arquivo.
+          e, se marcado, <strong>todas as regras na ordem atual</strong> e os{' '}
+          <strong>modelos de checklist</strong>. Os dados de cartões e processos não entram no arquivo.
         </p>
 
         <div className="sfo-backup-summary">
@@ -271,6 +300,12 @@ export function BackupSection({
             <strong>Tema:</strong>{' '}
             {settings.theme === 'dark' ? 'escuro' : settings.theme === 'auto' ? 'automático' : 'claro'}
           </span>
+          <span>
+            <strong>Regras:</strong> {counts.rules ?? '…'}
+          </span>
+          <span>
+            <strong>Modelos de checklist:</strong> {counts.templates ?? '…'}
+          </span>
         </div>
 
         <label className="sfo-toggle-row">
@@ -283,6 +318,20 @@ export function BackupSection({
             <div className="sfo-toggle-row__title">Incluir regras automáticas</div>
             <div className="sfo-toggle-row__text">
               Leva todas as regras, na ordem atual, junto com as demais configurações.
+            </div>
+          </div>
+        </label>
+
+        <label className="sfo-toggle-row">
+          <input
+            type="checkbox"
+            checked={includeTemplates}
+            onChange={(event) => setIncludeTemplates(event.target.checked)}
+          />
+          <div className="sfo-toggle-row__body">
+            <div className="sfo-toggle-row__title">Incluir modelos de checklist</div>
+            <div className="sfo-toggle-row__text">
+              Leva todos os modelos salvos usados pelas regras automáticas e pelas checklists rápidas.
             </div>
           </div>
         </label>
@@ -372,6 +421,20 @@ export function BackupSection({
           </div>
         </label>
 
+        <label className="sfo-toggle-row">
+          <input
+            type="checkbox"
+            checked={importTemplates}
+            onChange={(event) => setImportTemplates(event.target.checked)}
+          />
+          <div className="sfo-toggle-row__body">
+            <div className="sfo-toggle-row__title">Importar modelos de checklist do backup</div>
+            <div className="sfo-toggle-row__text">
+              Desmarque para manter os modelos de checklist que já estão salvos neste navegador.
+            </div>
+          </div>
+        </label>
+
         {importRules && preview?.hasCatalog && (
           <div className="sfo-field">
             <span className="sfo-label">Quando um quadro, lista ou etiqueta não existir no destino</span>
@@ -406,7 +469,7 @@ export function BackupSection({
           <div className="sfo-backup-preview">
             <strong>Confira o que será importado</strong>
             <ul>
-              {previewLines(preview, importRules).map((line) => (
+              {previewLines(preview, importRules, importTemplates).map((line) => (
                 <li key={line}>{line}</li>
               ))}
             </ul>

@@ -6,6 +6,7 @@ const SYNC_KEY = 'sei-flow:sync:v1';
 export interface CardSnapshot {
   idBoard: string;
   idList: string;
+  previousListId?: string;
   dueComplete: boolean;
   name: string;
   description: string;
@@ -20,10 +21,17 @@ export type SyncSnapshot = Record<string, CardSnapshot>;
 
 let memory: SyncSnapshot | null = null;
 
-export function snapshotOf(card: TrelloCard): CardSnapshot {
+export function snapshotOf(card: TrelloCard, previous?: CardSnapshot): CardSnapshot {
+  let previousListId = previous?.previousListId;
+  if (previous && previous.idBoard === card.idBoard && previous.idList && previous.idList !== card.idList) {
+    previousListId = previous.idList;
+  } else if (previous && previous.idBoard !== card.idBoard) {
+    previousListId = undefined;
+  }
   return {
     idBoard: card.idBoard,
     idList: card.idList,
+    previousListId,
     dueComplete: card.dueComplete,
     name: card.name,
     description: card.description,
@@ -45,6 +53,10 @@ function sanitize(value: unknown): SyncSnapshot {
     result[id] = {
       idBoard: typeof item.idBoard === 'string' ? item.idBoard : '',
       idList: item.idList,
+      previousListId:
+        typeof item.previousListId === 'string' && item.previousListId.trim()
+          ? item.previousListId.trim()
+          : undefined,
       dueComplete: Boolean(item.dueComplete),
       name: typeof item.name === 'string' ? item.name : '',
       description: typeof item.description === 'string' ? item.description : '',
@@ -79,6 +91,11 @@ export async function getSyncSnapshot(): Promise<SyncSnapshot> {
   return { ...memory };
 }
 
+export async function getPreviousListId(cardId: string): Promise<string | undefined> {
+  const snapshot = await getSyncSnapshot();
+  return snapshot[cardId]?.previousListId;
+}
+
 async function persist(next: SyncSnapshot): Promise<void> {
   memory = next;
   try {
@@ -104,7 +121,7 @@ function enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
 export function mergeSyncSnapshot(cards: TrelloCard[]): Promise<void> {
   return enqueueWrite(async () => {
     const current = await getSyncSnapshot();
-    for (const card of cards) current[card.id] = snapshotOf(card);
+    for (const card of cards) current[card.id] = snapshotOf(card, current[card.id]);
     await persist(current);
   });
 }
@@ -112,8 +129,9 @@ export function mergeSyncSnapshot(cards: TrelloCard[]): Promise<void> {
 /** Substitui o snapshot inteiro, removendo cartões que saíram do escopo. */
 export function replaceSyncSnapshot(cards: TrelloCard[]): Promise<void> {
   return enqueueWrite(async () => {
+    const current = await getSyncSnapshot();
     const next: SyncSnapshot = {};
-    for (const card of cards) next[card.id] = snapshotOf(card);
+    for (const card of cards) next[card.id] = snapshotOf(card, current[card.id]);
     await persist(next);
   });
 }

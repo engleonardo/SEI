@@ -1,5 +1,6 @@
 import type { Settings } from '../../../core/domain/types';
 import { Icon } from '../../../ui/icons';
+import { Spinner } from './shared';
 
 type StepTab = 'connection' | 'destination' | 'sites';
 
@@ -7,6 +8,8 @@ export function OnboardingWizard({
   settings,
   connected,
   sitePermission,
+  connecting = false,
+  onConnect,
   onGo,
   onActivateSites,
   onSkip,
@@ -15,6 +18,8 @@ export function OnboardingWizard({
   settings: Settings;
   connected: boolean;
   sitePermission: boolean | null;
+  connecting?: boolean;
+  onConnect: () => Promise<void>;
   onGo: (tab: StepTab) => void;
   onActivateSites: () => Promise<boolean>;
   onSkip: () => void;
@@ -31,6 +36,7 @@ export function OnboardingWizard({
     title: string;
     text: string;
     done: boolean;
+    busy?: boolean;
     action?: () => void;
     actionLabel?: string;
   }> = [
@@ -39,8 +45,16 @@ export function OnboardingWizard({
       title: 'Conectar ao Trello',
       text: 'Autorize o SEI Flow a usar a sua conta. O login abre em uma aba do Trello e você aceita a permissão.',
       done: connected,
-      action: () => onGo('connection'),
-      actionLabel: connected ? 'Revisar conexão' : 'Abrir conexão',
+      busy: !connected && connecting,
+      action: () => {
+        if (connected) onGo('connection');
+        else void onConnect();
+      },
+      actionLabel: connected
+        ? 'Revisar conexão'
+        : connecting
+          ? 'Conectando…'
+          : 'Conectar com Trello',
     },
     {
       id: 'destination',
@@ -103,7 +117,9 @@ export function OnboardingWizard({
                 type="button"
                 className={`sfo-btn sfo-btn--sm${step.done ? '' : ' sfo-btn--primary'}`}
                 onClick={step.action}
+                disabled={step.busy}
               >
+                {step.busy && <Spinner />}
                 {step.actionLabel}
               </button>
             )}

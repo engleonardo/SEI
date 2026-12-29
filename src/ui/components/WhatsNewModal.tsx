@@ -8,6 +8,7 @@ import {
 import { callRpc } from '../../core/messaging/client';
 import { Icon } from '../icons';
 import { showToast } from '../toast';
+import { formatDateBR } from '../utils';
 import { Spinner } from './common';
 import { Modal } from './Modal';
 
@@ -116,7 +117,9 @@ export function WhatsNewModal({
             <div className="sf-whats-new__remote-head">
               <Icon name="download" size={16} />
               <strong>Nova versão v{remote.version} disponível</strong>
-              {remote.releaseDate && <span className="sf-hint">{remote.releaseDate}</span>}
+              {remote.releaseDate && (
+                <span className="sf-hint">{formatDateBR(remote.releaseDate)}</span>
+              )}
             </div>
             {remote.highlights.length > 0 && (
               <ul>
@@ -147,7 +150,7 @@ export function WhatsNewModal({
               <header>
                 <strong>v{entry.version}</strong>
                 <span>{entry.title}</span>
-                <small>{entry.date}</small>
+                <small>{formatDateBR(entry.date)}</small>
               </header>
               <ul>
                 {entry.items.map((item) => (

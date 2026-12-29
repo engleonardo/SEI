@@ -511,6 +511,45 @@ export function DiagnosticsSection({
         )}
       </CollapsibleCard>
 
+      <CollapsibleCard
+        title="Privacidade, segurança e responsabilidade"
+        subtitle="Como o SEI Flow trata seus dados e suas credenciais."
+        icon="info"
+      >
+        <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--text-soft)', fontSize: 13, lineHeight: 1.55 }}>
+          <li>
+            O SEI Flow <strong>não mantém servidor próprio</strong> e não salva dados de usuários fora do seu
+            navegador.
+          </li>
+          <li>
+            No login OAuth ou no modo manual (APP-KEY/TOKEN), as credenciais ficam em{' '}
+            <code>storage.local</code> e só são enviadas para <code>api.trello.com</code> e para o próprio
+            Trello/Atlassian durante a autenticação.
+          </li>
+          <li>Nenhum dado é vendido, compartilhado ou usado para publicidade.</li>
+          <li>
+            Para sincronizar entre navegadores, as regras e o destino são salvos em um quadro privado{' '}
+            <strong>“SEI Flow - Configurações”</strong> na sua própria conta do Trello. Nenhum token é
+            sincronizado.
+          </li>
+          <li>
+            Os dados de processos e cartões pertencem ao SEI e ao Trello. O uso é de responsabilidade
+            exclusiva do usuário; o criador não tem ingerência sobre as informações desses sistemas.
+          </li>
+          <li>
+            Você pode revogar o acesso a qualquer momento no{' '}
+            <a href="https://trello.com/app-key" target="_blank" rel="noreferrer">
+              Trello
+            </a>{' '}
+            e consultar a{' '}
+            <a href="https://engleonardo.github.io/SEI/privacy.html" target="_blank" rel="noreferrer">
+              Política de privacidade
+            </a>
+            .
+          </li>
+        </ul>
+      </CollapsibleCard>
+
       {confirmLink && (
         <ConfirmDialog
           title="Vincular cartões"

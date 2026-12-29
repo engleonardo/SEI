@@ -141,10 +141,11 @@ interface SnapshotCard {
   checklistChecked?: number;
 }
 
-function snapshotEntry(card: SnapshotCard) {
+function snapshotEntry(card: SnapshotCard, previousListId?: string) {
   return {
     idBoard: card.idBoard,
     idList: card.idList,
+    ...(previousListId ? { previousListId } : {}),
     dueComplete: card.dueComplete,
     name: card.name,
     description: card.description,
@@ -157,13 +158,23 @@ function snapshotEntry(card: SnapshotCard) {
 }
 
 function storeSnapshot(cards: SnapshotCard[], replace = false) {
+  const prev = syncState.snapshot as Record<string, { idList?: string; previousListId?: string }>;
   if (replace) syncState.snapshot = {};
-  for (const card of cards) syncState.snapshot[card.id] = snapshotEntry(card);
+  for (const card of cards) {
+    const existing = prev[card.id];
+    const previousListId =
+      existing?.idList && existing.idList !== card.idList
+        ? existing.idList
+        : existing?.previousListId;
+    syncState.snapshot[card.id] = snapshotEntry(card, previousListId);
+  }
 }
 
 vi.mock('../storage/sync', () => ({
   getSyncSnapshot: async () => ({ ...syncState.snapshot }),
   snapshotOf: snapshotEntry,
+  getPreviousListId: async (cardId: string) =>
+    (syncState.snapshot[cardId] as { previousListId?: string } | undefined)?.previousListId,
   mergeSyncSnapshot: async (cards: SnapshotCard[]) => storeSnapshot(cards),
   replaceSyncSnapshot: async (cards: SnapshotCard[]) => storeSnapshot(cards, true),
   forgetCards: async (ids: string[]) => {
@@ -2418,5 +2429,193 @@ describe('automações v2 no repositório', () => {
     const testNo = await repo.testRuleOnCard(ruleDef, 'card-no');
     expect(testNo.matched).toBe(false);
     expect(testNo.reasons.some((reason) => reason.id === 'labelIds' && !reason.passed)).toBe(true);
+  });
+
+  it('mantém cartão recém-criado em quadro secundário visível mesmo com /search vazio', async () => {
+    const store = new Map<string, unknown>();
+    const prevGet = vi.mocked(cacheGet).getMockImplementation();
+    const prevSet = vi.mocked(cacheSet).getMockImplementation();
+    vi.mocked(cacheGet).mockImplementation(async (key: string) =>
+      store.has(key) ? (store.get(key) as never) : null,
+    );
+    vi.mocked(cacheSet).mockImplementation(async (key: string, value: unknown) => {
+      store.set(key, value);
+    });
+
+    try {
+      const createdRaw = rawCard({
+        id: 'card-sec-1',
+        name: 'Contrato Administrativo',
+        desc: `SEI ${PROCESS}`,
+        idBoard: 'board-2',
+        idList: 'list-2',
+      });
+      const client = fakeClient();
+      vi.mocked(client.post).mockResolvedValue(createdRaw);
+      vi.mocked(client.get).mockImplementation(async (path: string) => {
+        if (path === '/cards/card-sec-1') return createdRaw;
+        if (path === '/search') return { cards: [] };
+        if (path === '/boards/board-1/cards') return [];
+        if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Principal' }, { id: 'board-2', name: 'Secundário' }];
+        if (path === '/boards/board-2/lists') return [{ id: 'list-2', name: 'Entrada' }];
+        if (path === '/boards/board-1/lists') return [{ id: 'list-1', name: 'Lista' }];
+        return [];
+      });
+
+      const repo = repository(client);
+      const created = await repo.createCard({
+        name: 'Contrato Administrativo',
+        processNumber: PROCESS,
+        boardId: 'board-2',
+        listId: 'list-2',
+      });
+      expect(created.id).toBe('card-sec-1');
+
+      const linked = await repo.getAllLinkedCards(true);
+      expect(linked.some((card) => card.id === 'card-sec-1')).toBe(true);
+    } finally {
+      if (prevGet) vi.mocked(cacheGet).mockImplementation(prevGet);
+      if (prevSet) vi.mocked(cacheSet).mockImplementation(prevSet);
+    }
+  });
+
+  it('moveToPreviousList retorna para a lista de origem ou usa fallback quando não há histórico', async () => {
+    mocks.rules = [
+      {
+        id: 'r-reopen',
+        name: 'Reaberto volta para origem',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: true,
+        trigger: { type: 'reopened' },
+        actions: [{ type: 'moveToPreviousList', listId: 'list-fallback' }],
+      },
+    ];
+
+    const client = fakeClient();
+    const state = rawCard({
+      id: 'card-orig',
+      idList: 'list-origem',
+      dueComplete: true,
+      desc: `SEI ${PROCESS}`,
+    });
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/cards/card-orig') return { ...state };
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
+      if (path === '/boards/board-1/lists') {
+        return [
+          { id: 'list-origem', name: 'Em análise' },
+          { id: 'list-concluido', name: 'Concluído' },
+          { id: 'list-fallback', name: 'Triagem' },
+        ];
+      }
+      return [];
+    });
+    vi.mocked(client.put).mockImplementation(async (_path: string, body: unknown) => {
+      const patch = body as Partial<TrelloCardApi>;
+      Object.assign(state, patch);
+      return { ...state };
+    });
+
+    const repo = repository(client);
+    await repo.updateCard('card-orig', { idList: 'list-concluido' });
+    expect(state.idList).toBe('list-concluido');
+
+    await repo.updateCard('card-orig', { dueComplete: false });
+    expect(state.idList).toBe('list-origem');
+
+    // Sem histórico de lista anterior: usa a lista de fallback configurada.
+    syncState.snapshot = {};
+    state.dueComplete = true;
+    await repo.updateCard('card-orig', { dueComplete: false });
+    expect(state.idList).toBe('list-fallback');
+  });
+
+  it('dispara dueDateChanged, staleDays, seiAssigned e seiMarkerAdded', async () => {
+    mocks.rules = [
+      {
+        id: 'r-due-changed',
+        name: 'Prazo alterado',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: true,
+        trigger: { type: 'dueDateChanged' },
+        actions: [{ type: 'addComment', text: 'Prazo mudou' }],
+      },
+      {
+        id: 'r-stale',
+        name: 'Parado há 7 dias',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: true,
+        trigger: { type: 'staleDays', staleDays: 7 },
+        actions: [{ type: 'addComment', text: 'Cartão parado' }],
+      },
+      {
+        id: 'r-assigned',
+        name: 'Atribuição mudou',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: true,
+        trigger: { type: 'seiAssigned' },
+        actions: [{ type: 'addComment', text: 'Nova atribuição' }],
+      },
+      {
+        id: 'r-marker',
+        name: 'Marcador adicionado',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: true,
+        trigger: { type: 'seiMarkerAdded' },
+        actions: [{ type: 'addComment', text: 'Novo marcador' }],
+      },
+    ];
+
+    const oldDate = new Date(Date.now() - 10 * 86_400_000).toISOString();
+    const cardState = rawCard({
+      id: 'card-meta',
+      idList: 'list-1',
+      desc: `SEI ${PROCESS}`,
+      due: null,
+      dateLastActivity: oldDate,
+    });
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/cards/card-meta') return { ...cardState };
+      if (path === '/boards/board-1/cards') return [{ ...cardState }];
+      if (path === '/search') return { cards: [{ ...cardState }] };
+      if (path === '/members/me/boards') return [{ id: 'board-1', name: 'Quadro' }];
+      if (path === '/boards/board-1/lists') return [{ id: 'list-1', name: 'Entrada' }];
+      return [];
+    });
+    vi.mocked(client.put).mockImplementation(async (_path: string, body: unknown) => {
+      Object.assign(cardState, body as Partial<TrelloCardApi>);
+      return { ...cardState };
+    });
+    vi.mocked(client.post).mockResolvedValue({ id: 'comment-1' });
+
+    const repo = repository(client);
+    await repo.updateCard('card-meta', { due: '2027-01-10T12:00:00.000Z' });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-meta/actions/comments', {
+      text: 'Prazo mudou',
+    });
+
+    await repo.applyScheduledDueRules();
+    expect(client.post).toHaveBeenCalledWith('/cards/card-meta/actions/comments', {
+      text: 'Cartão parado',
+    });
+
+    catalogState.catalog[PROCESS] = {
+      unread: false,
+      assignee: 'joao',
+      markers: ['Urgente'],
+    };
+    await repo.applySeiMetadataRules({ assigned: [PROCESS], markers: [PROCESS] });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-meta/actions/comments', {
+      text: 'Nova atribuição',
+    });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-meta/actions/comments', {
+      text: 'Novo marcador',
+    });
   });
 });

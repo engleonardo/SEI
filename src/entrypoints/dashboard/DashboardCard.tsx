@@ -16,7 +16,7 @@ import { CardDescription } from '../../ui/components/CardDescription';
 import { DescriptionEditor } from '../../ui/components/DescriptionEditor';
 import { showToast } from '../../ui/toast';
 import { useBoardColors } from '../../ui/board-colors';
-import { classNames, formatDue, labelColorHex, labelTextColor, locationLabel } from '../../ui/utils';
+import { classNames, formatDateTimeBR, formatDue, labelColorHex, labelTextColor, locationLabel } from '../../ui/utils';
 import { InlineLocationPicker } from '../../ui/components/InlineLocationPicker';
 import { ChecklistDialog } from '../../ui/components/dialogs/ChecklistDialog';
 import { CommentsDialog } from '../../ui/components/dialogs/CommentsDialog';
@@ -506,8 +506,8 @@ export const DashboardCard = memo(function DashboardCard({
             {activity && (
               <span
                 className="sdo-card__activity"
-                title={`Atualizado em ${new Date(card.lastActivity!).toLocaleString('pt-BR')}`}
-                aria-label={`Atualizado em ${new Date(card.lastActivity!).toLocaleString('pt-BR')}`}
+                title={`Atualizado em ${formatDateTimeBR(card.lastActivity!)}`}
+                aria-label={`Atualizado em ${formatDateTimeBR(card.lastActivity!)}`}
               >
                 <Icon name="clock" size={11} /> {activity}
               </span>

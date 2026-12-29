@@ -1,5 +1,6 @@
 import type { TrelloCard } from '../../core/domain/types';
 import type { ProcessCatalog, ProcessRecord } from '../../core/storage/processes';
+import { formatDateBR, formatDateTimeBR } from '../../ui/utils';
 
 export type DueFilter = 'any' | 'open' | 'overdue' | 'today' | 'soon' | 'complete' | 'none';
 export type ActivityFilter = 'any' | 'today' | '7d' | '30d' | 'sinceVisit';
@@ -554,12 +555,12 @@ export function cardsToCsv(cards: TrelloCard[], catalog: ProcessCatalog): string
       card.description.replace(/\s+/g, ' ').trim(),
       card.board?.name ?? '',
       card.list?.name ?? '',
-      card.due ? new Date(card.due).toLocaleDateString('pt-BR') : '',
+      card.due ? formatDateBR(card.due) : '',
       card.dueComplete ? 'sim' : 'não',
       card.labels.map((label) => label.name || label.color || '').join(' | '),
       card.links.join(' | '),
       processTypesFor(card, catalog).join(' | '),
-      card.lastActivity ? new Date(card.lastActivity).toLocaleString('pt-BR') : '',
+      card.lastActivity ? formatDateTimeBR(card.lastActivity) : '',
       card.shortUrl,
     ].map((value) => csvCell(value));
   });

@@ -5,11 +5,20 @@ export function parseTooltip(onmouseover: string | null): { specification: strin
   const match = onmouseover.match(
     /infraTooltipMostrar\(\s*(['"])([\s\S]*?)\1\s*,\s*(['"])([\s\S]*?)\3/,
   );
-  if (!match) return { specification: '', processType: '' };
-  return {
-    specification: (match[2] ?? '').replace(/\\&quot;/g, '"').replace(/\\r\\n|\\r|\\n/g, '\n').trim(),
-    processType: (match[4] ?? '').trim(),
-  };
+  if (match) {
+    return {
+      specification: (match[2] ?? '').replace(/\\&quot;/g, '"').replace(/\\r\\n|\\r|\\n/g, '\n').trim(),
+      processType: (match[4] ?? '').trim(),
+    };
+  }
+  const single = onmouseover.match(/infraTooltipMostrar\(\s*(['"])([\s\S]*?)\1\s*\)/);
+  if (single) {
+    return {
+      specification: '',
+      processType: (single[2] ?? '').replace(/\\&quot;/g, '"').replace(/\\r\\n|\\r|\\n/g, '\n').trim(),
+    };
+  }
+  return { specification: '', processType: '' };
 }
 
 const MAX_MARKERS = 10;

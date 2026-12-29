@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TrelloBoard, TrelloLabel, TrelloList, TrelloMember } from '../../../core/domain/types';
 import {
   DEFAULT_DUE_SOON_DAYS,
+  DEFAULT_STALE_DAYS,
   MAX_DUE_SOON_DAYS,
+  MAX_STALE_DAYS,
   RULE_ACTION_LABELS,
   RULE_COMMENT_PLACEHOLDERS,
   RULE_TRIGGER_LABELS,
@@ -28,6 +30,7 @@ import type { RuleLogEntry } from '../../../core/storage/rule-log';
 import type { ChecklistTemplate } from '../../../core/storage/checklist-templates';
 import { watchSyncChanges } from '../../../core/storage/sync-tick';
 import { Icon } from '../../../ui/icons';
+import { formatDateTimeBR } from '../../../ui/utils';
 import { ConfirmDialog, Modal } from '../../../ui/components/Modal';
 import { ChecklistTemplatesManager } from './ChecklistTemplatesManager';
 import { RuleActionOptions } from './rules/RuleActionOptions';
@@ -39,19 +42,25 @@ import { RuleTesterModal } from './rules/RuleTesterModal';
 import { SectionCard, Spinner, StatusPill, type Notice } from './shared';
 
 const UNASSIGNED_BOARD = '__none__';
+const RULE_GROUP_KEY = 'sei-flow:rules:group:v1';
 
 const TRIGGER_ORDER: RuleTriggerType[] = [
   'created',
   'completed',
   'reopened',
   'enterList',
+  'leaveList',
   'enterAnyList',
   'seiUpdated',
+  'seiAssigned',
+  'seiMarkerAdded',
   'labelAdded',
   'labelRemoved',
   'checklistCompleted',
+  'dueDateChanged',
   'dueSoon',
   'overdue',
+  'staleDays',
 ];
 
 export function RulesSection({
@@ -117,6 +126,10 @@ export function RulesSection({
   const textSaveDirty = useRef(false);
   const mountedRef = useRef(true);
   const requestedListsRef = useRef(new Set<string>());
+  const ruleRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const pendingFocusRuleId = useRef<string | null>(null);
+  const highlightTimer = useRef<number | null>(null);
+  const [highlightRuleId, setHighlightRuleId] = useState<string | null>(null);
   const hasUnassignedRules = rules.some((rule) => !rule.boardId);
 
   const loadRuns = useCallback(async () => {
@@ -318,6 +331,16 @@ export function RulesSection({
     });
   }, []);
 
+  const focusNewRule = useCallback(
+    (ruleId: string) => {
+      setRuleSearch('');
+      setRuleStatus('all');
+      expandRule(ruleId);
+      pendingFocusRuleId.current = ruleId;
+    },
+    [expandRule],
+  );
+
   const clearPendingTextSave = useCallback(() => {
     if (textSaveTimer.current !== null) {
       window.clearTimeout(textSaveTimer.current);
@@ -363,6 +386,10 @@ export function RulesSection({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (highlightTimer.current !== null) {
+        window.clearTimeout(highlightTimer.current);
+        highlightTimer.current = null;
+      }
       flushTextSave(false);
     };
   }, [flushTextSave]);
@@ -698,9 +725,7 @@ export function RulesSection({
     };
     const next = [...rulesRef.current];
     next.splice(index + 1, 0, copy);
-    setRuleSearch('');
-    setRuleStatus('all');
-    expandRule(copy.id);
+    focusNewRule(copy.id);
     persist(next, 'Regra duplicada. Ajuste e ative quando quiser.');
   };
 
@@ -712,11 +737,9 @@ export function RulesSection({
       actions: [],
       trigger: { type: 'completed' },
     });
-    setRuleSearch('');
-    setRuleStatus('all');
     setRuleSort('order');
     setDraftRuleId(draft.id);
-    expandRule(draft.id);
+    focusNewRule(draft.id);
     persist([...rulesRef.current, draft], 'Regra criada. Escolha o gatilho e as ações.');
   };
 
@@ -729,11 +752,9 @@ export function RulesSection({
       boardLabels(boardId),
     );
     if (!created) return;
-    setRuleSearch('');
-    setRuleStatus('all');
     setDraftRuleId(null);
     setRecipesOpen(false);
-    expandRule(created.id);
+    focusNewRule(created.id);
     persist(
       [...rulesRef.current, created],
       'Modelo adicionado (desativado). Revise os campos antes de ativar.',
@@ -889,9 +910,16 @@ export function RulesSection({
 
   const triggerSummary = (rule: Rule) => {
     const label = RULE_TRIGGER_LABELS[rule.trigger.type];
-    if (rule.trigger.type === 'enterList' || rule.trigger.type === 'seiUpdated') {
+    if (
+      rule.trigger.type === 'enterList' ||
+      rule.trigger.type === 'leaveList' ||
+      rule.trigger.type === 'seiUpdated'
+    ) {
       const list = boardLists(rule.boardId).find((item) => item.id === rule.trigger.listId);
       return list ? `${label} "${list.name}"` : label;
+    }
+    if (rule.trigger.type === 'staleDays') {
+      return `${label} (${rule.trigger.staleDays ?? DEFAULT_STALE_DAYS} dia(s))`;
     }
     return label;
   };
@@ -923,7 +951,22 @@ export function RulesSection({
   const [ruleSearch, setRuleSearch] = useState('');
   const [ruleStatus, setRuleStatus] = useState<'all' | 'on' | 'off'>('all');
   const [ruleSort, setRuleSort] = useState<'order' | 'name' | 'enabled' | 'trigger'>('order');
-  const [ruleGroup, setRuleGroup] = useState<'none' | 'trigger'>('none');
+  const [ruleGroup, setRuleGroup] = useState<'none' | 'trigger'>(() => {
+    try {
+      return window.localStorage.getItem(RULE_GROUP_KEY) === 'none' ? 'none' : 'trigger';
+    } catch {
+      return 'trigger';
+    }
+  });
+
+  const changeRuleGroup = (next: 'none' | 'trigger') => {
+    setRuleGroup(next);
+    try {
+      window.localStorage.setItem(RULE_GROUP_KEY, next);
+    } catch {
+      // preferência local opcional
+    }
+  };
 
   const visibleRules = useMemo(() => {
     const query = ruleSearch.trim().toLowerCase();
@@ -945,7 +988,9 @@ export function RulesSection({
         ...rule.actions.map((action) =>
           action.type === 'addLabel' || action.type === 'removeLabel' ? (action.labelName ?? '') : '',
         ),
-        rule.trigger.type === 'enterList' ? listName(rule.trigger.listId) : '',
+        rule.trigger.type === 'enterList' || rule.trigger.type === 'leaveList'
+          ? listName(rule.trigger.listId)
+          : '',
       ];
       return parts.some((part) => part.toLowerCase().includes(query));
     });
@@ -963,7 +1008,11 @@ export function RulesSection({
     if (ruleGroup === 'trigger') {
       const groups = new Map<RuleTriggerType, Rule[]>();
       for (const type of TRIGGER_ORDER) groups.set(type, []);
-      for (const rule of visibleRules) groups.get(rule.trigger.type)?.push(rule);
+      for (const rule of visibleRules) {
+        const bucket = groups.get(rule.trigger.type);
+        if (bucket) bucket.push(rule);
+        else groups.set(rule.trigger.type, [rule]);
+      }
       for (const [type, list] of groups) {
         if (list.length === 0) continue;
         items.push({
@@ -978,6 +1027,28 @@ export function RulesSection({
     for (const rule of visibleRules) items.push({ key: rule.id, rule });
     return items;
   }, [visibleRules, ruleGroup]);
+
+  useEffect(() => {
+    const targetId = pendingFocusRuleId.current;
+    if (!targetId) return;
+    const el = ruleRefs.current.get(targetId);
+    if (!el) return;
+    pendingFocusRuleId.current = null;
+    if (typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    const nameInput = el.querySelector<HTMLInputElement>('.sfo-rule__name');
+    if (nameInput) {
+      nameInput.focus();
+      nameInput.select();
+    }
+    setHighlightRuleId(targetId);
+    if (highlightTimer.current !== null) window.clearTimeout(highlightTimer.current);
+    highlightTimer.current = window.setTimeout(() => {
+      highlightTimer.current = null;
+      setHighlightRuleId((current) => (current === targetId ? null : current));
+    }, 2200);
+  }, [flatRuleItems]);
 
   const hasRuleFilters = ruleSearch.trim().length > 0 || ruleStatus !== 'all';
   const clearRuleFilters = () => {
@@ -1182,27 +1253,27 @@ export function RulesSection({
               <select
                 className="sfo-select"
                 value={ruleGroup}
-                onChange={(event) => setRuleGroup(event.target.value as 'none' | 'trigger')}
+                onChange={(event) => changeRuleGroup(event.target.value as 'none' | 'trigger')}
                 aria-label="Agrupar regras"
               >
                 <option value="none">Sem agrupamento</option>
                 <option value="trigger">Por gatilho</option>
               </select>
             </label>
-            {boardRules.length >= 2 && (
+            {visibleRules.length >= 1 && (
               <button
                 type="button"
                 className="sfo-btn sfo-btn--sm"
                 onClick={() => {
-                  const allCollapsed = boardRules.every((candidate) =>
+                  const allCollapsed = visibleRules.every((candidate) =>
                     collapsedIds.has(candidate.id),
                   );
                   setCollapsedIds((previous) => {
                     const next = new Set(previous);
                     if (allCollapsed) {
-                      for (const candidate of boardRules) next.delete(candidate.id);
+                      for (const candidate of visibleRules) next.delete(candidate.id);
                     } else {
-                      for (const candidate of boardRules) next.add(candidate.id);
+                      for (const candidate of visibleRules) next.add(candidate.id);
                     }
                     return next;
                   });
@@ -1210,13 +1281,13 @@ export function RulesSection({
               >
                 <Icon
                   name={
-                    boardRules.every((candidate) => collapsedIds.has(candidate.id))
+                    visibleRules.every((candidate) => collapsedIds.has(candidate.id))
                       ? 'chevronDown'
                       : 'chevronUp'
                   }
                   size={13}
                 />
-                {boardRules.every((candidate) => collapsedIds.has(candidate.id))
+                {visibleRules.every((candidate) => collapsedIds.has(candidate.id))
                   ? 'Expandir todas'
                   : 'Recolher todas'}
               </button>
@@ -1269,7 +1340,11 @@ export function RulesSection({
               return (
                 <article
                   key={rule.id}
-                  className={`sfo-rule${rule.enabled ? ' sfo-rule--on' : ''}${isCollapsed ? ' sfo-rule--collapsed' : ''}`}
+                  ref={(el) => {
+                    if (el) ruleRefs.current.set(rule.id, el);
+                    else ruleRefs.current.delete(rule.id);
+                  }}
+                  className={`sfo-rule${rule.enabled ? ' sfo-rule--on' : ''}${isCollapsed ? ' sfo-rule--collapsed' : ''}${highlightRuleId === rule.id ? ' sfo-rule--highlight' : ''}`}
                 >
                   <header className="sfo-rule__head">
                     <button
@@ -1307,7 +1382,7 @@ export function RulesSection({
                     {stat && (
                       <span
                         className="sfo-rule__count"
-                        title={`Aplicada ${stat.applied} ${stat.applied === 1 ? 'vez' : 'vezes'} · última em ${new Date(stat.lastAt).toLocaleString('pt-BR')} (${stat.lastSource === 'manual' ? 'manual' : 'automática'})`}
+                        title={`Aplicada ${stat.applied} ${stat.applied === 1 ? 'vez' : 'vezes'} · última em ${formatDateTimeBR(stat.lastAt)} (${stat.lastSource === 'manual' ? 'manual' : 'automática'})`}
                       >
                         <Icon name="refresh" size={11} />
                         {stat.applied}x
@@ -1443,6 +1518,10 @@ export function RulesSection({
                             nextType === 'dueSoon'
                               ? (rule.trigger.dueWithinDays ?? DEFAULT_DUE_SOON_DAYS)
                               : undefined,
+                          staleDays:
+                            nextType === 'staleDays'
+                              ? (rule.trigger.staleDays ?? DEFAULT_STALE_DAYS)
+                              : undefined,
                         });
                       }}
                       aria-label="Condição da regra"
@@ -1470,7 +1549,11 @@ export function RulesSection({
                         aria-label="Lista da condição"
                       >
                         <option value="">
-                          {rule.trigger.type === 'enterList' ? 'Escolha a lista' : 'Qualquer lista'}
+                          {rule.trigger.type === 'enterList'
+                            ? 'Escolha a lista'
+                            : rule.trigger.type === 'leaveList'
+                              ? 'Escolha a lista de saída'
+                              : 'Qualquer lista'}
                         </option>
                         {boardLists(rule.boardId).map((list) => (
                           <option key={list.id} value={list.id}>
@@ -1523,6 +1606,29 @@ export function RulesSection({
                         <span>dia(s)</span>
                       </label>
                     )}
+
+                    {!isDraft && rule.trigger.type === 'staleDays' && (
+                      <label className="sfo-rule__days">
+                        <span>há pelo menos</span>
+                        <input
+                          className="sfo-input"
+                          type="number"
+                          min={1}
+                          max={MAX_STALE_DAYS}
+                          step={1}
+                          value={rule.trigger.staleDays ?? DEFAULT_STALE_DAYS}
+                          onChange={(event) =>
+                            updateTrigger(rule.id, {
+                              staleDays: Number.isFinite(event.target.valueAsNumber)
+                                ? Math.max(1, Math.min(MAX_STALE_DAYS, Math.trunc(event.target.valueAsNumber)))
+                                : DEFAULT_STALE_DAYS,
+                            })
+                          }
+                          aria-label="Dias sem atividade"
+                        />
+                        <span>dia(s) sem atividade</span>
+                      </label>
+                    )}
                   </div>
 
                   <RuleConditionsEditor
@@ -1545,10 +1651,36 @@ export function RulesSection({
                     </p>
                   )}
 
+                  {rule.trigger.type === 'seiAssigned' && (
+                    <p className="sfo-hint" style={{ margin: 0 }}>
+                      Dispara quando a atribuição do processo mudar no SEI e a extensão ler a lista atualizada.
+                    </p>
+                  )}
+
+                  {rule.trigger.type === 'seiMarkerAdded' && (
+                    <p className="sfo-hint" style={{ margin: 0 }}>
+                      Dispara quando um novo marcador for detectado no processo SEI. Combine com a condição
+                      “Marcador do SEI” para filtrar um marcador específico.
+                    </p>
+                  )}
+
+                  {rule.trigger.type === 'dueDateChanged' && (
+                    <p className="sfo-hint" style={{ margin: 0 }}>
+                      Dispara quando o prazo de um cartão for definido ou alterado (pelo SEI Flow ou pelo Trello).
+                    </p>
+                  )}
+
                   {(rule.trigger.type === 'dueSoon' || rule.trigger.type === 'overdue') && (
                     <p className="sfo-hint" style={{ margin: 0 }}>
                       Verificado automaticamente a cada 15 minutos pelo alarme da extensão. Dispara uma única
                       vez por data de vencimento de cada cartão.
+                    </p>
+                  )}
+
+                  {rule.trigger.type === 'staleDays' && (
+                    <p className="sfo-hint" style={{ margin: 0 }}>
+                      Verificado automaticamente a cada 15 minutos pelo alarme da extensão. Dispara uma vez
+                      por ciclo de inatividade de cada cartão.
                     </p>
                   )}
 
@@ -1737,7 +1869,7 @@ export function RulesSection({
             <ul className="sfo-rule-log__list">
               {log.map((entry, index) => (
                 <li key={`${entry.at}-${entry.ruleId}-${index}`}>
-                  <span className="sfo-rule-log__time">{new Date(entry.at).toLocaleString('pt-BR')}</span>
+                  <span className="sfo-rule-log__time">{formatDateTimeBR(entry.at)}</span>
                   <strong>{entry.ruleName}</strong>
                   <span>{entry.cardName || entry.cardId}</span>
                   <span className="sfo-rule-log__source">

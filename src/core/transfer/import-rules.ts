@@ -258,9 +258,13 @@ export async function mapRulesToTarget(
     const mappedActions: RuleAction[] = [];
     if (!failed) {
       for (const action of rule.actions ?? []) {
-        if (action.type === 'moveToList' && action.listId) {
+        if ((action.type === 'moveToList' || action.type === 'moveToPreviousList') && action.listId) {
           const listId = await mapListId(action.listId);
           if (!listId) {
+            if (action.type === 'moveToPreviousList') {
+              mappedActions.push({ ...action, listId: undefined });
+              continue;
+            }
             failed = true;
             break;
           }

@@ -82,36 +82,12 @@ export function RuleConditionsEditor({
 
   return (
     <>
-      {activeCount >= 2 && (
-        <div className="sfo-rule__match-mode">
-          <span>Combinar condições extras:</span>
-          <label>
-            <input
-              type="radio"
-              name={`${rule.id}-match-mode`}
-              checked={matchMode === 'all'}
-              onChange={() => onUpdateTrigger({ matchMode: 'all' })}
-            />
-            Todas (E)
-          </label>
-          <label>
-            <input
-              type="radio"
-              name={`${rule.id}-match-mode`}
-              checked={matchMode === 'any'}
-              onChange={() => onUpdateTrigger({ matchMode: 'any' })}
-            />
-            Qualquer uma (OU)
-          </label>
-        </div>
-      )}
-
       {(activeCount > 0 || hasMultiLists) && (
         <div className="sfo-rule__condition-list">
           {hasMultiLists && (
             <div className="sfo-rule__condition-card">
               <div className="sfo-rule__condition-head">
-                <span className="sfo-rule__and">E</span>
+                <span className="sfo-rule__and">LISTAS</span>
                 <strong>Múltiplas listas</strong>
                 <button
                   type="button"
@@ -544,12 +520,37 @@ export function RuleConditionsEditor({
         </div>
       )}
 
-      <details className="sfo-rule__add-condition">
-        <summary>
-          <span className="sfo-rule__and">{connector}</span>
-          <Icon name="plus" size={12} />
-          Adicionar condição
-        </summary>
+      <div className="sfo-rule__conditions-bar">
+        <div
+          className="sfo-rule__logic-toggle"
+          role="group"
+          aria-label="Como combinar as condições extras"
+          title="Define se o cartão precisa atender a todas as condições (E) ou a qualquer uma delas (OU)"
+        >
+          <button
+            type="button"
+            className={matchMode === 'all' ? 'is-active' : undefined}
+            aria-pressed={matchMode === 'all'}
+            onClick={() => onUpdateTrigger({ matchMode: 'all' })}
+          >
+            E (todas)
+          </button>
+          <button
+            type="button"
+            className={matchMode === 'any' ? 'is-active' : undefined}
+            aria-pressed={matchMode === 'any'}
+            onClick={() => onUpdateTrigger({ matchMode: 'any' })}
+          >
+            OU (qualquer)
+          </button>
+        </div>
+
+        <details className="sfo-rule__add-condition">
+          <summary>
+            <span className="sfo-rule__and">{connector}</span>
+            <Icon name="plus" size={12} />
+            Adicionar condição
+          </summary>
         <div className="sfo-rule__condition-menu">
           {!hasIncludeLabels && (
             <button
@@ -654,7 +655,8 @@ export function RuleConditionsEditor({
             <span className="sfo-hint">Todas as condições disponíveis já foram adicionadas.</span>
           )}
         </div>
-      </details>
+        </details>
+      </div>
     </>
   );
 }

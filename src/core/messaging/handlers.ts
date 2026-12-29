@@ -153,6 +153,17 @@ async function handleProcessesUpsert(payload: ProcessUpsertPayload) {
       rulesFailed = result.pending.length;
     }
   }
+  if (result.assignedChanged.length > 0 || result.markersAdded.length > 0) {
+    try {
+      const meta = await repository.applySeiMetadataRules({
+        assigned: result.assignedChanged,
+        markers: result.markersAdded,
+      });
+      rulesApplied += meta.applied;
+    } catch {
+      // erro em regra de metadado não impede o registro do catálogo
+    }
+  }
   const sawProcess = payload.processes.some(
     (item) => item.acknowledged === true || item.unread === false,
   );
@@ -403,8 +414,8 @@ const handlers = {
     return { cleared: true as const };
   },
 
-  'settings:export': async ({ includeCredentials, includeRules }) => {
-    const backup = await exportBackup(includeCredentials, includeRules);
+  'settings:export': async ({ includeCredentials, includeRules, includeTemplates = true }) => {
+    const backup = await exportBackup(includeCredentials, includeRules, includeTemplates);
     const settings = await getSettings();
     if (!settings.skipTrello && (await hasTrelloCredentials())) {
       const catalog = await buildBackupCatalog(includeRules ? backup.rules : undefined);
@@ -413,7 +424,7 @@ const handlers = {
     return backup;
   },
 
-  'settings:import': async ({ data, importRules, strategy }) => {
+  'settings:import': async ({ data, importRules, importTemplates, strategy }) => {
     let result;
     const payload = data as {
       rules?: Rule[];
@@ -517,6 +528,7 @@ const handlers = {
         };
         const imported = await importBackup(importData, {
           importRules,
+          importTemplates,
           rulesOverride: mapped.rules,
         });
         result = {
@@ -527,10 +539,10 @@ const handlers = {
           labelsCreated: mapped.labelsCreated,
         };
       } catch {
-        result = await importBackup(data, { importRules });
+        result = await importBackup(data, { importRules, importTemplates });
       }
     } else {
-      result = await importBackup(data, { importRules });
+      result = await importBackup(data, { importRules, importTemplates });
     }
     // O backup antigo não deve voltar por cima da configuração importada no
     // próximo login (restoreLocalConfig).

@@ -34,6 +34,28 @@ export function dueRuleKey(
   return `due:${triggerType}|${cardId}|${due}|${ruleId}`;
 }
 
+export function staleRuleKey(cardId: string, lastActivity: string, ruleId: string): string {
+  return `stale:${cardId}|${lastActivity}|${ruleId}`;
+}
+
+export function seiAssignedRuleKey(
+  processNumber: string,
+  assignee: string,
+  cardId: string,
+  ruleId: string,
+): string {
+  return `sei-assigned:${processNumber}|${assignee.trim().toLocaleLowerCase('pt-BR')}|${cardId}|${ruleId}`;
+}
+
+export function seiMarkerRuleKey(
+  processNumber: string,
+  markerSignature: string,
+  cardId: string,
+  ruleId: string,
+): string {
+  return `sei-marker:${processNumber}|${markerSignature}|${cardId}|${ruleId}`;
+}
+
 function sanitizeLedger(value: unknown): Ledger {
   if (!value || typeof value !== 'object') return {};
   const result: Ledger = {};

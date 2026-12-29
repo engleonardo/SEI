@@ -28,6 +28,7 @@ interface RowEntry {
   anchor: HTMLAnchorElement;
   processNumber: string;
   specification: string;
+  processType: string;
   url: string;
   highlight: boolean;
   actionHost: HTMLDivElement;
@@ -567,18 +568,21 @@ export class ListManager {
     ) {
       const processChanged = existing.processNumber !== info.processNumber;
       const specificationChanged = existing.specification !== info.specification;
+      const processTypeChanged = existing.processType !== info.processType;
       const nextHighlight = this.paintedHighlight(info.processNumber, info.highlight);
       const highlightChanged = existing.highlight !== nextHighlight;
       existing.processNumber = info.processNumber;
       existing.specification = info.specification;
+      existing.processType = info.processType;
       existing.url = info.url;
       existing.anchor = info.anchor;
       existing.highlight = nextHighlight;
-      if (processChanged || specificationChanged || highlightChanged) {
+      if (processChanged || specificationChanged || processTypeChanged || highlightChanged) {
         existing.actionRoot.render(
           <RowAction
             processNumber={existing.processNumber}
             specification={existing.specification}
+            processType={existing.processType}
             highlight={existing.highlight}
           />,
         );
@@ -622,6 +626,7 @@ export class ListManager {
       <RowAction
         processNumber={info.processNumber}
         specification={info.specification}
+        processType={info.processType}
         highlight={this.paintedHighlight(info.processNumber, info.highlight)}
       />,
     );
@@ -661,6 +666,7 @@ export class ListManager {
       anchor: info.anchor,
       processNumber: info.processNumber,
       specification: info.specification,
+      processType: info.processType,
       url: info.url,
       highlight: this.paintedHighlight(info.processNumber, info.highlight),
       actionHost: action.host,
@@ -701,6 +707,7 @@ export class ListManager {
           <RowAction
             processNumber={entry.processNumber}
             specification={entry.specification}
+            processType={entry.processType}
             highlight={highlight}
           />,
         );

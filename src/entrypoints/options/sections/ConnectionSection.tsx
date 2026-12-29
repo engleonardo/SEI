@@ -15,6 +15,8 @@ export function ConnectionSection({
   reloadBoards,
   onLoginComplete,
   onLoggedOut,
+  onConnect,
+  connecting,
 }: {
   settings: Settings;
   save: (patch: Partial<Settings>) => Promise<Settings>;
@@ -22,16 +24,19 @@ export function ConnectionSection({
   reloadBoards: () => Promise<Settings | null>;
   onLoginComplete?: (fresh: Settings | null) => void;
   onLoggedOut?: () => void;
+  onConnect?: () => Promise<void>;
+  connecting?: boolean;
 }) {
   const [appKey, setAppKey] = useState(settings.appKey);
   const [appToken, setAppToken] = useState(settings.appToken);
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [authBusy, setAuthBusy] = useState(false);
+  const [localAuthBusy, setLocalAuthBusy] = useState(false);
   const [connection, setConnection] = useState<ConnectionInfo | null>(null);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [logoutOpen, setLogoutOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const authBusy = Boolean(connecting) || localAuthBusy;
 
   useEffect(() => {
     setAppKey(settings.appKey);
@@ -50,7 +55,7 @@ export function ConnectionSection({
     return () => {
       active = false;
     };
-  }, [settings.appKey, settings.appToken, settings.skipTrello]);
+  }, [settings.appKey, settings.appToken, settings.skipTrello, connecting]);
 
   const keyForUrl = appKey.trim();
   const tokenUrl = `https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&name=SEI%20Flow&key=${encodeURIComponent(
@@ -71,7 +76,11 @@ export function ConnectionSection({
   };
 
   const login = async () => {
-    setAuthBusy(true);
+    if (onConnect) {
+      await onConnect();
+      return;
+    }
+    setLocalAuthBusy(true);
     try {
       // Em alguns Firefox o host da callback não é liberado só pelo manifest.
       // O pedido precisa ocorrer no clique, antes de qualquer await.
@@ -118,12 +127,12 @@ export function ConnectionSection({
     } catch (cause) {
       notify({ kind: 'error', text: errorMessage(cause) });
     } finally {
-      setAuthBusy(false);
+      setLocalAuthBusy(false);
     }
   };
 
   const logout = async () => {
-    setAuthBusy(true);
+    setLocalAuthBusy(true);
     try {
       // Sempre limpa o login e as credenciais manuais; regras/destino/preferências ficam.
       const status = await callRpc('auth:logout', { clearManual: true });
@@ -143,7 +152,7 @@ export function ConnectionSection({
     } catch (cause) {
       notify({ kind: 'error', text: errorMessage(cause) });
     } finally {
-      setAuthBusy(false);
+      setLocalAuthBusy(false);
     }
   };
 
@@ -500,36 +509,6 @@ export function ConnectionSection({
             </div>
           </div>
         )}
-      </SectionCard>
-
-      <SectionCard
-        title="Privacidade e segurança"
-        subtitle="O SEI Flow não possui servidor próprio e não guarda dados fora do seu navegador."
-        icon="info"
-      >
-        <ul style={{ margin: 0, paddingLeft: 18, color: 'var(--text-soft)', fontSize: 13 }}>
-          <li>
-            No login, os tokens ficam em <code>storage.local</code> e só são enviados para{' '}
-            <code>api.trello.com</code> e para o próprio Trello/Atlassian durante a autenticação.
-          </li>
-          <li>
-            No modo manual, a APP-KEY e o TOKEN também ficam em <code>storage.local</code> e nunca saem do
-            navegador exceto para <code>api.trello.com</code>.
-          </li>
-          <li>Nenhum dado é vendido, compartilhado ou usado para publicidade.</li>
-          <li>
-            Para sincronizar entre navegadores, as regras e o destino são salvos em um quadro privado{' '}
-            <strong>“SEI Flow - Configurações”</strong> na sua própria conta do Trello. Nenhum token é
-            sincronizado.
-          </li>
-          <li>
-            Você pode revogar o acesso a qualquer momento no{' '}
-            <a href="https://trello.com/app-key" target="_blank" rel="noreferrer">
-              Trello
-            </a>
-            .
-          </li>
-        </ul>
       </SectionCard>
 
       {logoutOpen && (

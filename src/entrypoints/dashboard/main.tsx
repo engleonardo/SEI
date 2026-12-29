@@ -20,8 +20,9 @@ import { setThemePreference } from '../../ui/theme';
 import { buildCandidatesFromCatalog } from '../../core/import/bulk-import';
 import type { UpdateStatus } from '../../core/updates/checker';
 import { ActivationCard } from './ActivationCard';
+import { BoardPicker } from './BoardPicker';
 import { DashboardCard } from './DashboardCard';
-import { KanbanBoard } from './KanbanBoard';
+import { KanbanBoard, loadCollapsedColumns, saveCollapsedColumns } from './KanbanBoard';
 import { DashboardFilters, type LabelFilterOption, type TypeFilterOption } from './DashboardFilters';
 import { downloadCardsCsv } from './export-csv';
 import {
@@ -132,7 +133,14 @@ function Dashboard() {
   const [addingList, setAddingList] = useState(false);
   const [newListName, setNewListName] = useState('');
   const [listBusy, setListBusy] = useState(false);
+  const [collapsedKanbanKeys, setCollapsedKanbanKeys] = useState<Set<string>>(() =>
+    loadCollapsedColumns(),
+  );
   const undoRef = useRef<() => void>(() => undefined);
+
+  useEffect(() => {
+    saveCollapsedColumns(collapsedKanbanKeys);
+  }, [collapsedKanbanKeys]);
 
   const version = browser.runtime.getManifest().version;
 
@@ -717,6 +725,46 @@ function Dashboard() {
     boards,
     settings?.defaultBoardName,
   ]);
+
+  const toggleKanbanColumn = useCallback((groupKey: string) => {
+    setCollapsedKanbanKeys((previous) => {
+      const next = new Set(previous);
+      if (next.has(groupKey)) next.delete(groupKey);
+      else next.add(groupKey);
+      return next;
+    });
+  }, []);
+
+  const allKanbanCollapsed =
+    kanbanGroups.length > 0 && kanbanGroups.every((group) => collapsedKanbanKeys.has(group.key));
+
+  const toggleAllKanbanColumns = useCallback(() => {
+    setCollapsedKanbanKeys((previous) => {
+      const next = new Set(previous);
+      const shouldExpand =
+        kanbanGroups.length > 0 && kanbanGroups.every((group) => previous.has(group.key));
+      for (const group of kanbanGroups) {
+        if (shouldExpand) next.delete(group.key);
+        else next.add(group.key);
+      }
+      return next;
+    });
+  }, [kanbanGroups]);
+
+  const createBoardByName = useCallback(
+    async (name: string) => {
+      try {
+        const created = await callRpc('trello:create-board', { name });
+        setTrelloBoards((previous) => [...previous.filter((b) => b.id !== created.id), created]);
+        updateFilters({ boardId: created.id, listId: '' });
+        showToast(`Quadro "${created.name}" criado.`, 'success');
+      } catch (cause) {
+        showToast(errorMessage(cause), 'error');
+        throw cause;
+      }
+    },
+    [updateFilters],
+  );
 
   const renameListById = useCallback(
     async (listId: string, name: string) => {
@@ -1574,30 +1622,18 @@ function Dashboard() {
           </div>
 
           <section className="sdo-command" aria-label="Busca e filtros">
-            <label className="sdo-board-picker" title="Escolher o quadro exibido no painel">
-              <Icon name="board" size={15} />
-              <span className="sdo-board-picker__label">Quadro</span>
-              <select
-                className="sdo-board-picker__select"
-                value={filters.boardId}
-                onChange={(event) => updateFilters({ boardId: event.target.value, listId: '' })}
-                aria-label="Quadro"
-              >
-                <option value="">Todos os quadros</option>
-                {boards.map((board) => (
-                  <option key={board.id} value={board.id}>
-                    {board.name}
-                  </option>
-                ))}
-                {filters.boardId && !boards.some((board) => board.id === filters.boardId) && (
-                  <option value={filters.boardId}>
-                    {settings?.defaultBoardId === filters.boardId && settings.defaultBoardName
-                      ? settings.defaultBoardName
-                      : 'Quadro selecionado'}
-                  </option>
-                )}
-              </select>
-            </label>
+            <BoardPicker
+              boards={boards}
+              value={filters.boardId}
+              fallbackLabel={
+                settings?.defaultBoardId === filters.boardId && settings.defaultBoardName
+                  ? settings.defaultBoardName
+                  : undefined
+              }
+              boardColors={settings?.boardColors}
+              onChange={(boardId) => updateFilters({ boardId, listId: '' })}
+              onCreateBoard={createBoardByName}
+            />
             <div className="sdo-search">
               <Icon name="search" size={16} />
               <input
@@ -1668,6 +1704,17 @@ function Dashboard() {
                 <Icon name="columns" size={14} />
               </button>
             </div>
+            {view === 'board' && kanbanGroups.length > 0 && (
+              <button
+                type="button"
+                className="sdo-filter-toggle"
+                onClick={toggleAllKanbanColumns}
+                title={allKanbanCollapsed ? 'Expandir todas as listas' : 'Recolher todas as listas'}
+              >
+                <Icon name={allKanbanCollapsed ? 'expand' : 'collapse'} size={14} />
+                {allKanbanCollapsed ? 'Expandir todas' : 'Recolher todas'}
+              </button>
+            )}
             {view === 'board' && moveHistory.length > 0 && (
               <button
                 type="button"
@@ -1917,6 +1964,8 @@ function Dashboard() {
               catalog={catalog}
               pinned={pinned}
               showBoardSubtitle={!filters.boardId}
+              collapsedKeys={collapsedKanbanKeys}
+              onToggleCollapse={toggleKanbanColumn}
               onChanged={handleChanged}
               onRemoved={handleRemoved}
               onToggleLabel={handleToggleLabel}

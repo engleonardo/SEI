@@ -10,12 +10,14 @@ import { addCards, listStore, loadList } from './store';
 export interface RowActionProps {
   processNumber: string;
   specification: string;
+  processType?: string;
   highlight?: boolean;
 }
 
 export const RowAction = memo(function RowAction({
   processNumber,
   specification,
+  processType = '',
   highlight = false,
 }: RowActionProps) {
   const cardCount = useStoreSelector(
@@ -25,6 +27,8 @@ export const RowAction = memo(function RowAction({
   const [menuOpen, setMenuOpen] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [showLink, setShowLink] = useState(false);
+  const defaultTitle = processType || specification || processNumber;
+  const labelSubtitle = processType || specification;
 
   return (
     <>
@@ -43,7 +47,7 @@ export const RowAction = memo(function RowAction({
         }
         title={
           cardCount > 0
-            ? `${cardCount} cartão(ões) vinculado(s) · ${specification || processNumber}`
+            ? `${cardCount} cartão(ões) vinculado(s) · ${labelSubtitle || processNumber}`
             : `Adicionar cartão ao processo ${processNumber}`
         }
       >
@@ -54,7 +58,7 @@ export const RowAction = memo(function RowAction({
       {menuOpen && (
         <Modal
           title={`Processo ${processNumber}`}
-          subtitle={specification || 'Ações do SEI Flow'}
+          subtitle={labelSubtitle || 'Ações do SEI Flow'}
           size="sm"
           onClose={() => setMenuOpen(false)}
           footer={
@@ -113,7 +117,7 @@ export const RowAction = memo(function RowAction({
       {showCreate && (
         <CreateCardDialog
           processNumber={processNumber}
-          defaultName={specification || processNumber}
+          defaultName={defaultTitle}
           onClose={() => setShowCreate(false)}
           onCreated={(card) => addCards([card])}
         />

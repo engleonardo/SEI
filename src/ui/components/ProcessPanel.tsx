@@ -25,7 +25,24 @@ export function ProcessPanel({
   const [error, setError] = useState<string | null>(null);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [labelFilter, setLabelFilter] = useState<string[]>([]);
+  const [defaultCardName, setDefaultCardName] = useState<string | undefined>(undefined);
   const lastLoadedAt = useRef(0);
+
+  useEffect(() => {
+    let active = true;
+    callRpc('processes:list', undefined)
+      .then((records) => {
+        if (!active || !Array.isArray(records)) return;
+        const found = records.find((item) => item.number === processNumber);
+        setDefaultCardName(found?.processType || found?.specification || undefined);
+      })
+      .catch(() => {
+        if (active) setDefaultCardName(undefined);
+      });
+    return () => {
+      active = false;
+    };
+  }, [processNumber]);
 
   const refresh = useCallback(
     async (showSpinner: boolean) => {
@@ -188,6 +205,7 @@ export function ProcessPanel({
         compact
         descriptionExpanded
         dangerStart
+        defaultCardName={defaultCardName}
         activeLabels={labelFilter}
         onToggleLabel={toggleLabel}
         emptyMessage={

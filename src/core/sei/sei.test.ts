@@ -71,6 +71,12 @@ describe('SEI process list', () => {
       specification: 'Aquisição de material',
       processType: 'Processo Administrativo',
     });
+    expect(
+      parseTooltip("infraTooltipMostrar('Pessoal: Gestão de Alterações')"),
+    ).toEqual({
+      specification: '',
+      processType: 'Pessoal: Gestão de Alterações',
+    });
     expect(parseTooltip(null)).toEqual({ specification: '', processType: '' });
   });
 
