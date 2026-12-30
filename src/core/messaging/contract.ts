@@ -162,6 +162,7 @@ export interface RpcMap {
       state?: 'complete' | 'incomplete';
       name?: string;
       pos?: number;
+      itemName?: string;
     };
     result: undefined;
   };

@@ -22,6 +22,8 @@ import { RowAction } from './RowAction';
 import { EMPTY_CARDS, listStore, loadList, setPageProcesses, setRowCounts } from './store';
 
 const FOCUS_COOLDOWN_MS = 15_000;
+const IMMEDIATE_ROW_BATCH = 40;
+const IDLE_ROW_CHUNK = 25;
 
 interface RowEntry {
   row: HTMLTableRowElement;
@@ -123,6 +125,8 @@ export class ListManager {
   private focusTimer: number | null = null;
   private refreshTimer: number | null = null;
   private catalogTimer: number | null = null;
+  private pendingRowQueue: SeiProcessRow[] = [];
+  private chunkHandle: { kind: 'idle' | 'timeout'; id: number } | null = null;
   private catalogSignature = '';
   private catalogPendingSignature = '';
   /** Processos cuja novidade atual já foi vista (em qualquer navegador). */
@@ -179,7 +183,18 @@ export class ListManager {
     };
     window.addEventListener('focus', this.onFocusRefresh);
     document.addEventListener('visibilitychange', this.onFocusRefresh);
-    this.observer = new MutationObserver(() => this.scheduleReconcile());
+    this.observer = new MutationObserver((records) => {
+      const hasExternal = records.some((record) => {
+        for (const node of record.addedNodes) {
+          if (!this.isOwnNode(node)) return true;
+        }
+        for (const node of record.removedNodes) {
+          if (!this.isOwnNode(node)) return true;
+        }
+        return false;
+      });
+      if (hasExternal) this.scheduleReconcile();
+    });
     this.observer.observe(document.body, { childList: true, subtree: true });
 
     if (typeof IntersectionObserver !== 'undefined') {
@@ -258,6 +273,7 @@ export class ListManager {
     if (this.focusTimer) window.clearTimeout(this.focusTimer);
     if (this.catalogTimer) window.clearTimeout(this.catalogTimer);
     if (this.refreshTimer) window.clearInterval(this.refreshTimer);
+    this.cancelRowChunks();
 
     for (const entry of this.entries.values()) {
       entry.actionRoot.unmount();
@@ -515,8 +531,61 @@ export class ListManager {
     this.toolbarRoot = mountReact(container, <ListToolbar />);
   }
 
+  private isOwnNode(node: Node): boolean {
+    return (
+      node instanceof HTMLElement &&
+      (node.hasAttribute('data-sei-flow') ||
+        node.hasAttribute('data-sei-flow-card-row') ||
+        node.hasAttribute('data-sei-flow-spacer'))
+    );
+  }
+
+  private cancelRowChunks(): void {
+    this.pendingRowQueue = [];
+    if (!this.chunkHandle) return;
+    if (this.chunkHandle.kind === 'idle' && typeof window.cancelIdleCallback === 'function') {
+      window.cancelIdleCallback(this.chunkHandle.id);
+    } else {
+      window.clearTimeout(this.chunkHandle.id);
+    }
+    this.chunkHandle = null;
+  }
+
+  private scheduleNextRowChunk(): void {
+    if (this.destroyed || this.chunkHandle || this.pendingRowQueue.length === 0) return;
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback((deadline) => this.processRowChunk(deadline), {
+        timeout: 120,
+      });
+      this.chunkHandle = { kind: 'idle', id };
+      return;
+    }
+    const id = window.setTimeout(() => this.processRowChunk(), 16);
+    this.chunkHandle = { kind: 'timeout', id };
+  }
+
+  private processRowChunk(deadline?: IdleDeadline): void {
+    this.chunkHandle = null;
+    if (this.destroyed) return;
+    let processed = 0;
+    while (this.pendingRowQueue.length > 0 && processed < IDLE_ROW_CHUNK) {
+      if (processed >= 1 && deadline && deadline.timeRemaining() < 4) break;
+      const info = this.pendingRowQueue.shift();
+      if (!info || !info.row.isConnected) continue;
+      this.ensureRow(info);
+      processed += 1;
+    }
+    if (processed > 0 || this.pendingRowQueue.length === 0) {
+      this.sync();
+    }
+    if (this.pendingRowQueue.length > 0) {
+      this.scheduleNextRowChunk();
+    }
+  }
+
   private reconcile(): void {
     if (this.destroyed) return;
+    this.cancelRowChunks();
 
     // Navegação AJAX do SEI pode substituir a barra/tabela sem trocar a URL.
     if (this.toolbarHost && !this.toolbarHost.isConnected) {
@@ -536,9 +605,14 @@ export class ListManager {
     this.queueProcessCatalog(infos);
     this.publishPageProcesses(infos);
 
+    const pendingNew: SeiProcessRow[] = [];
     for (const info of infos) {
       connected.add(info.row);
-      this.ensureRow(info);
+      if (this.entries.has(info.row)) {
+        this.ensureRow(info);
+      } else {
+        pendingNew.push(info);
+      }
     }
 
     for (const [row, entry] of Array.from(this.entries.entries())) {
@@ -555,7 +629,19 @@ export class ListManager {
       }
     }
 
+    const immediateCount = Math.min(IMMEDIATE_ROW_BATCH, pendingNew.length);
+    for (let index = 0; index < immediateCount; index += 1) {
+      const info = pendingNew[index]!;
+      this.ensureRow(info);
+    }
+    if (pendingNew.length > immediateCount) {
+      this.pendingRowQueue = pendingNew.slice(immediateCount);
+    }
+
     this.sync();
+    if (this.pendingRowQueue.length > 0) {
+      this.scheduleNextRowChunk();
+    }
   }
 
   private ensureRow(info: SeiProcessRow): void {
@@ -778,7 +864,7 @@ export class ListManager {
     }
 
     setRowCounts({
-      total: this.entries.size,
+      total: this.entries.size + this.pendingRowQueue.length,
       visible: visibleRows,
       cards: visibleCards,
     });

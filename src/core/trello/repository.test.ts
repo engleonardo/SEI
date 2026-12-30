@@ -139,6 +139,8 @@ interface SnapshotCard {
   idMembers?: string[];
   checklistItems?: number;
   checklistChecked?: number;
+  attachmentCount?: number;
+  links?: string[];
 }
 
 function snapshotEntry(card: SnapshotCard, previousListId?: string) {
@@ -154,6 +156,8 @@ function snapshotEntry(card: SnapshotCard, previousListId?: string) {
     idMembers: [...(card.idMembers ?? [])].sort(),
     ...(card.checklistItems !== undefined ? { checklistItems: card.checklistItems } : {}),
     ...(card.checklistChecked !== undefined ? { checklistChecked: card.checklistChecked } : {}),
+    ...(card.attachmentCount !== undefined ? { attachmentCount: card.attachmentCount } : {}),
+    ...(card.links !== undefined ? { links: [...card.links].sort() } : {}),
   };
 }
 
@@ -2616,6 +2620,268 @@ describe('automações v2 no repositório', () => {
     });
     expect(client.post).toHaveBeenCalledWith('/cards/card-meta/actions/comments', {
       text: 'Novo marcador',
+    });
+  });
+
+  it('dispara attachmentAdded, checklistItemCompleted, processLinked e processUnlinked nas ações locais', async () => {
+    mocks.rules = [
+      {
+        id: 'r-attach',
+        name: 'Novo anexo',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: true,
+        trigger: { type: 'attachmentAdded' },
+        actions: [{ type: 'addComment', text: 'Anexo recebido' }],
+      },
+      {
+        id: 'r-item',
+        name: 'Item parecer',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: true,
+        trigger: { type: 'checklistItemCompleted', checkItemText: 'Parecer' },
+        actions: [{ type: 'addComment', text: 'Parecer concluído' }],
+      },
+      {
+        id: 'r-chk-all',
+        name: 'Checklist completa',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: true,
+        trigger: { type: 'checklistCompleted' },
+        actions: [{ type: 'addComment', text: 'Checklist 100%' }],
+      },
+      {
+        id: 'r-link',
+        name: 'Processo vinculado',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: true,
+        trigger: { type: 'processLinked' },
+        actions: [{ type: 'addComment', text: 'Vinculado ao SEI' }],
+      },
+      {
+        id: 'r-unlink',
+        name: 'Processo desvinculado',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: true,
+        trigger: { type: 'processUnlinked' },
+        actions: [{ type: 'addComment', text: 'Desvinculado do SEI' }],
+      },
+    ];
+
+    const state = rawCard({
+      id: 'card-local',
+      idList: 'list-1',
+      desc: '',
+      badges: { checkItems: 1, checkItemsChecked: 0, attachments: 0 },
+    });
+
+    const client = fakeClient();
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/cards/card-local') return { ...state };
+      if (path === '/boards/board-1/lists') return [{ id: 'list-1', name: 'Entrada' }];
+      return [];
+    });
+    vi.mocked(client.put).mockImplementation(async (path: string, body: unknown) => {
+      if (path === '/cards/card-local') {
+        Object.assign(state, body as Partial<TrelloCardApi>);
+        return { ...state };
+      }
+      if (path === '/cards/card-local/checkItem/item-1') {
+        state.badges = { ...(state.badges ?? {}), checkItems: 1, checkItemsChecked: 1 };
+        return { id: 'item-1', name: 'Parecer técnico' };
+      }
+      return {};
+    });
+    vi.mocked(client.post).mockImplementation(async (path: string) => {
+      if (path === '/cards/card-local/attachments') {
+        state.badges = { ...(state.badges ?? {}), attachments: 1 };
+        return { id: 'att-1', name: 'Anexo', url: 'https://example.com' };
+      }
+      return { id: 'comment-local' };
+    });
+
+    const repo = repository(client);
+    await repo.linkCards(['card-local'], PROCESS);
+    expect(client.post).toHaveBeenCalledWith('/cards/card-local/actions/comments', {
+      text: 'Vinculado ao SEI',
+    });
+
+    await repo.addAttachmentUrl('card-local', 'https://example.com', 'Doc');
+    expect(client.post).toHaveBeenCalledWith('/cards/card-local/actions/comments', {
+      text: 'Anexo recebido',
+    });
+
+    await repo.updateCheckItem('card-local', 'item-1', {
+      state: 'complete',
+      itemName: 'Parecer técnico',
+    });
+    expect(firedState.keys.has('checkitem:card-local|item-1')).toBe(true);
+    expect(client.post).toHaveBeenCalledWith('/cards/card-local/actions/comments', {
+      text: 'Parecer concluído',
+    });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-local/actions/comments', {
+      text: 'Checklist 100%',
+    });
+
+    await repo.unlinkCard('card-local', PROCESS);
+    expect(client.post).toHaveBeenCalledWith('/cards/card-local/actions/comments', {
+      text: 'Desvinculado do SEI',
+    });
+  });
+
+  it('detecta memberAdded, memberRemoved, attachmentAdded, processLinked, processUnlinked e checklistItemCompleted idempotente na sync remota', async () => {
+    mocks.rules = [
+      {
+        id: 'r-madd',
+        name: 'Membro adicionado',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: false,
+        trigger: { type: 'memberAdded', triggerMemberId: 'm-new' },
+        actions: [{ type: 'addComment', text: 'Entrou m-new' }],
+      },
+      {
+        id: 'r-mrem',
+        name: 'Membro removido',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: false,
+        trigger: { type: 'memberRemoved', triggerMemberId: 'm-old' },
+        actions: [{ type: 'addComment', text: 'Saiu m-old' }],
+      },
+      {
+        id: 'r-att-rem',
+        name: 'Anexo remoto',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: false,
+        trigger: { type: 'attachmentAdded' },
+        actions: [{ type: 'addComment', text: 'Anexo remoto' }],
+      },
+      {
+        id: 'r-link-rem',
+        name: 'Vínculo remoto',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: false,
+        trigger: { type: 'processLinked' },
+        actions: [{ type: 'addComment', text: 'Vínculo remoto' }],
+      },
+      {
+        id: 'r-unlink-rem',
+        name: 'Desvínculo remoto',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: true,
+        trigger: { type: 'processUnlinked' },
+        actions: [{ type: 'addComment', text: 'Desvínculo remoto' }],
+      },
+      {
+        id: 'r-item-rem',
+        name: 'Item remoto',
+        enabled: true,
+        boardId: 'board-1',
+        requiresSeiLink: false,
+        trigger: { type: 'checklistItemCompleted', checkItemText: 'Assinatura' },
+        actions: [{ type: 'addComment', text: 'Assinatura feita' }],
+      },
+    ];
+
+    const secondProcess = '00002.000002/2026-02';
+    storeSnapshot([
+      {
+        id: 'card-rem',
+        idBoard: 'board-1',
+        idList: 'list-1',
+        dueComplete: false,
+        name: 'Remoto',
+        description: `SEI ${PROCESS}`,
+        due: null,
+        labels: [],
+        idMembers: ['m-old'],
+        attachmentCount: 0,
+        links: [PROCESS],
+        checklistItems: 2,
+        checklistChecked: 0,
+      },
+    ]);
+
+    const updated = rawCard({
+      id: 'card-rem',
+      idList: 'list-1',
+      desc: `SEI ${secondProcess}`,
+      idMembers: ['m-new'],
+      badges: { attachments: 1, checkItems: 2, checkItemsChecked: 1 },
+    });
+
+    const client = fakeClient();
+    let checklistCalls = 0;
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/boards/board-1/cards') return [updated];
+      if (path === '/boards/board-1/lists') return [{ id: 'list-1', name: 'Entrada' }];
+      if (path === '/cards/card-rem/checklists') {
+        checklistCalls += 1;
+        return [
+          {
+            id: 'cl-1',
+            name: 'Fluxo',
+            checkItems: [
+              { id: 'ci-1', name: 'Assinatura da chefia', state: 'complete' },
+              { id: 'ci-2', name: 'Publicação', state: 'incomplete' },
+            ],
+          },
+        ];
+      }
+      return updated;
+    });
+    vi.mocked(client.post).mockResolvedValue({ id: 'comment-rem' });
+
+    const repo = repository(client);
+    await repo.getBoardCards('board-1', true, true, true);
+
+    expect(checklistCalls).toBe(1);
+    expect(client.post).toHaveBeenCalledWith('/cards/card-rem/actions/comments', { text: 'Entrou m-new' });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-rem/actions/comments', { text: 'Saiu m-old' });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-rem/actions/comments', { text: 'Anexo remoto' });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-rem/actions/comments', { text: 'Vínculo remoto' });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-rem/actions/comments', { text: 'Desvínculo remoto' });
+    expect(client.post).toHaveBeenCalledWith('/cards/card-rem/actions/comments', { text: 'Assinatura feita' });
+
+    // Nova sync com o mesmo item já marcado não deve re-disparar checklistItemCompleted
+    const updated2 = rawCard({
+      id: 'card-rem',
+      idList: 'list-1',
+      desc: `SEI ${secondProcess}`,
+      idMembers: ['m-new'],
+      badges: { attachments: 1, checkItems: 2, checkItemsChecked: 2 },
+    });
+    vi.mocked(client.get).mockImplementation(async (path: string) => {
+      if (path === '/boards/board-1/cards') return [updated2];
+      if (path === '/boards/board-1/lists') return [{ id: 'list-1', name: 'Entrada' }];
+      if (path === '/cards/card-rem/checklists') {
+        checklistCalls += 1;
+        return [
+          {
+            id: 'cl-1',
+            name: 'Fluxo',
+            checkItems: [
+              { id: 'ci-1', name: 'Assinatura da chefia', state: 'complete' },
+              { id: 'ci-2', name: 'Publicação', state: 'complete' },
+            ],
+          },
+        ];
+      }
+      return updated2;
+    });
+    vi.mocked(client.post).mockClear();
+    await repo.getBoardCards('board-1', true, true, true);
+    expect(checklistCalls).toBe(2);
+    expect(client.post).not.toHaveBeenCalledWith('/cards/card-rem/actions/comments', {
+      text: 'Assinatura feita',
     });
   });
 });

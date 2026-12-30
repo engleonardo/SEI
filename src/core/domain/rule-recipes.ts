@@ -435,6 +435,58 @@ export const RULE_RECIPES: RuleRecipe[] = [
         ],
       }),
   },
+  {
+    id: 'checklist-item-advance',
+    title: 'Item-chave da checklist avança cartão',
+    description:
+      'Quando um item com "Parecer", "Aprovação" ou "Assinatura" for concluído, sobe o cartão e registra comentário.',
+    summary: 'Destaca imediatamente o cartão ao concluir etapas críticas da checklist.',
+    when: 'Quando um item de checklist contendo "Parecer", "Aprovação" ou "Assinatura" for marcado.',
+    then: [
+      'Mover o cartão para o topo da lista.',
+      'Registrar comentário com data e hora da etapa concluída.',
+    ],
+    reviewHint: 'Ajuste os termos do item em "Quando" para os nomes usados na sua checklist.',
+    category: 'qualidade',
+    build: (boardId) =>
+      createRule({
+        name: 'Item-chave da checklist destaca cartão',
+        enabled: false,
+        boardId,
+        trigger: {
+          type: 'checklistItemCompleted',
+          checkItemText: 'Parecer, Aprovação, Assinatura',
+        },
+        actions: [
+          { type: 'moveToTop' },
+          { type: 'addComment', text: 'Etapa da checklist concluída em {data} às {hora}.' },
+        ],
+      }),
+  },
+  {
+    id: 'attachment-review',
+    title: 'Anexo adicionado destaca para revisão',
+    description: 'Sempre que um arquivo ou link for anexado ao cartão, sobe ao topo e comenta.',
+    summary: 'Evita perder documentos novos incluídos no cartão por você ou pela equipe.',
+    when: 'Quando um anexo (arquivo ou link) for adicionado ao cartão.',
+    then: [
+      'Mover o cartão para o topo da lista.',
+      'Adicionar comentário registrando data e hora do novo anexo.',
+    ],
+    reviewHint: 'Se preferir, adicione uma condição de lista para monitorar só colunas em revisão.',
+    category: 'fluxo',
+    build: (boardId) =>
+      createRule({
+        name: 'Novo anexo destaca para revisão',
+        enabled: false,
+        boardId,
+        trigger: { type: 'attachmentAdded' },
+        actions: [
+          { type: 'moveToTop' },
+          { type: 'addComment', text: 'Novo anexo adicionado ao cartão em {data} às {hora}.' },
+        ],
+      }),
+  },
 ];
 
 export function instantiateRecipe(

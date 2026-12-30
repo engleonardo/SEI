@@ -15,6 +15,8 @@ export interface CardSnapshot {
   idMembers?: string[];
   checklistItems?: number;
   checklistChecked?: number;
+  attachmentCount?: number;
+  links?: string[];
 }
 
 export type SyncSnapshot = Record<string, CardSnapshot>;
@@ -40,6 +42,8 @@ export function snapshotOf(card: TrelloCard, previous?: CardSnapshot): CardSnaps
     idMembers: [...(card.idMembers ?? [])].sort(),
     checklistItems: card.checklistItems ?? 0,
     checklistChecked: card.checklistChecked ?? 0,
+    attachmentCount: card.attachmentCount ?? 0,
+    links: [...(card.links ?? [])].sort(),
   };
 }
 
@@ -75,6 +79,13 @@ function sanitize(value: unknown): SyncSnapshot {
         typeof item.checklistChecked === 'number' && Number.isFinite(item.checklistChecked)
           ? item.checklistChecked
           : undefined,
+      attachmentCount:
+        typeof item.attachmentCount === 'number' && Number.isFinite(item.attachmentCount)
+          ? item.attachmentCount
+          : undefined,
+      links: Array.isArray(item.links)
+        ? item.links.filter((link): link is string => typeof link === 'string').sort()
+        : undefined,
     };
   }
   return result;

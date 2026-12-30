@@ -951,9 +951,11 @@ describe('regras', () => {
       expect(changes).toContain('Clonar cartão em "Acompanhamento"');
       expect(changes).toContain('Encerrar cadeia de regras');
 
-      expect(RULE_RECIPES.length).toBeGreaterThanOrEqual(14);
+      expect(RULE_RECIPES.length).toBeGreaterThanOrEqual(16);
       expect(RULE_RECIPES.some((item) => item.id === 'completed-to-done')).toBe(true);
       expect(RULE_RECIPES.some((item) => item.id === 'reopen-return-origin')).toBe(true);
+      expect(RULE_RECIPES.some((item) => item.id === 'checklist-item-advance')).toBe(true);
+      expect(RULE_RECIPES.some((item) => item.id === 'attachment-review')).toBe(true);
       for (const recipe of RULE_RECIPES) {
         const instance = instantiateRecipe(
           recipe.id,
@@ -1019,6 +1021,101 @@ describe('regras', () => {
         actions: [{ type: 'addComment', text: 'Marcador' }],
       });
       expect(ruleMatches(markerRule, { kind: 'seiMarkerAdded' }, card)).toBe(true);
+    });
+
+    it('avalia attachmentAdded, checklistItemCompleted, memberAdded, memberRemoved, processLinked e processUnlinked', () => {
+      const attachmentRule = rule({
+        trigger: { type: 'attachmentAdded' },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(ruleMatches(attachmentRule, { kind: 'attachmentAdded' }, card)).toBe(true);
+      expect(ruleAppliesNow(attachmentRule, { ...card, dueComplete: false, attachmentCount: 1 })).toBe(true);
+      expect(ruleAppliesNow(attachmentRule, { ...card, dueComplete: false, attachmentCount: 0 })).toBe(false);
+
+      const anyCheckItemRule = rule({
+        trigger: { type: 'checklistItemCompleted' },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(
+        ruleMatches(anyCheckItemRule, { kind: 'checklistItemCompleted', checkItemName: 'Qualquer' }, card),
+      ).toBe(true);
+      expect(ruleAppliesNow(anyCheckItemRule, { ...card, dueComplete: false })).toBe(false);
+
+      const filteredCheckItemRule = rule({
+        trigger: { type: 'checklistItemCompleted', checkItemText: 'Parecer, Aprovação' },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(
+        ruleMatches(
+          filteredCheckItemRule,
+          { kind: 'checklistItemCompleted', checkItemName: 'Aprovacao final' },
+          card,
+        ),
+      ).toBe(true);
+      expect(
+        ruleMatches(
+          filteredCheckItemRule,
+          { kind: 'checklistItemCompleted', checkItemName: 'Minuta inicial' },
+          card,
+        ),
+      ).toBe(false);
+
+      const memberAddedSpecific = rule({
+        trigger: { type: 'memberAdded', triggerMemberId: 'm-1' },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(ruleMatches(memberAddedSpecific, { kind: 'memberAdded', memberId: 'm-1' }, card)).toBe(true);
+      expect(ruleMatches(memberAddedSpecific, { kind: 'memberAdded', memberId: 'm-2' }, card)).toBe(false);
+      expect(
+        ruleAppliesNow(memberAddedSpecific, { ...card, dueComplete: false, idMembers: ['m-1'] }),
+      ).toBe(true);
+      expect(
+        ruleAppliesNow(memberAddedSpecific, { ...card, dueComplete: false, idMembers: ['m-2'] }),
+      ).toBe(false);
+
+      const memberAddedAny = rule({
+        trigger: { type: 'memberAdded' },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(ruleMatches(memberAddedAny, { kind: 'memberAdded', memberId: 'm-9' }, card)).toBe(true);
+      expect(ruleAppliesNow(memberAddedAny, { ...card, dueComplete: false, idMembers: ['m-9'] })).toBe(true);
+      expect(ruleAppliesNow(memberAddedAny, { ...card, dueComplete: false, idMembers: [] })).toBe(false);
+
+      const memberRemovedSpecific = rule({
+        trigger: { type: 'memberRemoved', triggerMemberId: 'm-1' },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(ruleMatches(memberRemovedSpecific, { kind: 'memberRemoved', memberId: 'm-1' }, card)).toBe(true);
+      expect(ruleMatches(memberRemovedSpecific, { kind: 'memberRemoved', memberId: 'm-2' }, card)).toBe(false);
+      expect(
+        ruleAppliesNow(memberRemovedSpecific, { ...card, dueComplete: false, idMembers: ['m-2'] }),
+      ).toBe(true);
+      expect(
+        ruleAppliesNow(memberRemovedSpecific, { ...card, dueComplete: false, idMembers: ['m-1'] }),
+      ).toBe(false);
+
+      const memberRemovedAny = rule({
+        trigger: { type: 'memberRemoved' },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(ruleMatches(memberRemovedAny, { kind: 'memberRemoved', memberId: 'm-9' }, card)).toBe(true);
+      expect(ruleAppliesNow(memberRemovedAny, { ...card, dueComplete: false, idMembers: [] })).toBe(true);
+
+      const linkedRule = rule({
+        trigger: { type: 'processLinked' },
+        actions: [{ type: 'moveToTop' }],
+      });
+      expect(ruleMatches(linkedRule, { kind: 'processLinked' }, card)).toBe(true);
+      expect(ruleAppliesNow(linkedRule, { ...card, dueComplete: false })).toBe(true);
+      expect(ruleAppliesNow(linkedRule, { ...card, dueComplete: false, links: [] })).toBe(false);
+
+      const unlinkedRule = rule({
+        requiresSeiLink: true,
+        trigger: { type: 'processUnlinked' },
+        actions: [{ type: 'addComment', text: 'Desvinculado' }],
+      });
+      expect(ruleMatches(unlinkedRule, { kind: 'processUnlinked' }, { ...card, links: [] })).toBe(true);
+      expect(ruleAppliesNow(unlinkedRule, { ...card, dueComplete: false, links: [] })).toBe(false);
     });
   });
 });

@@ -54,9 +54,15 @@ const TRIGGER_ORDER: RuleTriggerType[] = [
   'seiUpdated',
   'seiAssigned',
   'seiMarkerAdded',
+  'processLinked',
+  'processUnlinked',
   'labelAdded',
   'labelRemoved',
+  'memberAdded',
+  'memberRemoved',
+  'checklistItemCompleted',
   'checklistCompleted',
+  'attachmentAdded',
   'dueDateChanged',
   'dueSoon',
   'overdue',
@@ -627,6 +633,7 @@ export function RulesSection({
         listId: undefined,
         listIds: undefined,
         triggerLabelId: undefined,
+        triggerMemberId: undefined,
         labelIds: undefined,
         excludeLabelIds: undefined,
         labelMode: undefined,
@@ -918,6 +925,19 @@ export function RulesSection({
       const list = boardLists(rule.boardId).find((item) => item.id === rule.trigger.listId);
       return list ? `${label} "${list.name}"` : label;
     }
+    if (rule.trigger.type === 'memberAdded' || rule.trigger.type === 'memberRemoved') {
+      if (rule.trigger.triggerMemberId) {
+        const member = boardMembers(rule.boardId).find(
+          (item) => item.id === rule.trigger.triggerMemberId,
+        );
+        if (member) return `${label} (${member.fullName || member.username})`;
+      }
+      return label;
+    }
+    if (rule.trigger.type === 'checklistItemCompleted') {
+      const text = rule.trigger.checkItemText?.trim();
+      return text ? `${label} ("${text}")` : label;
+    }
     if (rule.trigger.type === 'staleDays') {
       return `${label} (${rule.trigger.staleDays ?? DEFAULT_STALE_DAYS} dia(s))`;
     }
@@ -978,9 +998,16 @@ export function RulesSection({
         id ? (boardLists(rule.boardId).find((list) => list.id === id)?.name ?? '') : '';
       const labelName = (id: string) =>
         boardLabels(rule.boardId).find((label) => label.id === id)?.name ?? '';
+      const memberName = (id: string | undefined) => {
+        if (!id) return '';
+        const member = boardMembers(rule.boardId).find((item) => item.id === id);
+        return member ? member.fullName || member.username : '';
+      };
       const parts = [
         rule.name,
         RULE_TRIGGER_LABELS[rule.trigger.type] ?? '',
+        rule.trigger.checkItemText ?? '',
+        memberName(rule.trigger.triggerMemberId),
         ...rule.actions.map((action) => RULE_ACTION_LABELS[action.type] ?? ''),
         ...(rule.trigger.labelIds ?? []).map(labelName),
         ...(rule.trigger.excludeLabelIds ?? []).map(labelName),
@@ -1001,7 +1028,7 @@ export function RulesSection({
       sorted.sort((a, b) => TRIGGER_ORDER.indexOf(a.trigger.type) - TRIGGER_ORDER.indexOf(b.trigger.type));
     }
     return sorted;
-  }, [boardRules, boardLists, boardLabels, ruleSearch, ruleStatus, ruleSort]);
+  }, [boardRules, boardLists, boardLabels, boardMembers, ruleSearch, ruleStatus, ruleSort]);
 
   const flatRuleItems = useMemo(() => {
     const items: Array<{ key: string; title?: string; count?: number; rule?: Rule }> = [];
@@ -1335,6 +1362,8 @@ export function RulesSection({
               const hasMultiLists = Array.isArray(rule.trigger.listIds);
               const isLabelTrigger =
                 rule.trigger.type === 'labelAdded' || rule.trigger.type === 'labelRemoved';
+              const isMemberTrigger =
+                rule.trigger.type === 'memberAdded' || rule.trigger.type === 'memberRemoved';
               const isCollapsed = collapsedIds.has(rule.id);
 
               return (
@@ -1514,6 +1543,14 @@ export function RulesSection({
                             nextType === 'labelAdded' || nextType === 'labelRemoved'
                               ? rule.trigger.triggerLabelId
                               : undefined,
+                          triggerMemberId:
+                            nextType === 'memberAdded' || nextType === 'memberRemoved'
+                              ? rule.trigger.triggerMemberId
+                              : undefined,
+                          checkItemText:
+                            nextType === 'checklistItemCompleted'
+                              ? rule.trigger.checkItemText
+                              : undefined,
                           dueWithinDays:
                             nextType === 'dueSoon'
                               ? (rule.trigger.dueWithinDays ?? DEFAULT_DUE_SOON_DAYS)
@@ -1582,6 +1619,43 @@ export function RulesSection({
                           </option>
                         ))}
                       </select>
+                    )}
+
+                    {!isDraft && isMemberTrigger && (
+                      <select
+                        className="sfo-select"
+                        value={rule.trigger.triggerMemberId ?? ''}
+                        onChange={(event) =>
+                          updateTrigger(rule.id, {
+                            triggerMemberId: event.target.value || undefined,
+                          })
+                        }
+                        disabled={!rule.boardId}
+                        aria-label="Responsável do gatilho"
+                      >
+                        <option value="">Qualquer responsável</option>
+                        {boardMembers(rule.boardId).map((member) => (
+                          <option key={member.id} value={member.id}>
+                            {member.fullName || member.username}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {!isDraft && rule.trigger.type === 'checklistItemCompleted' && (
+                      <input
+                        className="sfo-input"
+                        aria-label="Texto do item da checklist"
+                        placeholder="Texto do item (ex.: Parecer, Assinatura — vazio = qualquer)"
+                        value={rule.trigger.checkItemText ?? ''}
+                        onChange={(event) =>
+                          updateTrigger(
+                            rule.id,
+                            { checkItemText: event.target.value || undefined },
+                            true,
+                          )
+                        }
+                      />
                     )}
 
                     {!isDraft && rule.trigger.type === 'dueSoon' && (
@@ -1687,6 +1761,33 @@ export function RulesSection({
                   {rule.trigger.type === 'created' && (
                     <p className="sfo-hint" style={{ margin: 0 }}>
                       Dispara quando o cartão é criado pela extensão (pelo SEI ou pelo painel).
+                    </p>
+                  )}
+
+                  {rule.trigger.type === 'attachmentAdded' && (
+                    <p className="sfo-hint" style={{ margin: 0 }}>
+                      Dispara quando um arquivo ou link é anexado ao cartão (pelo SEI Flow ou pelo Trello).
+                    </p>
+                  )}
+
+                  {rule.trigger.type === 'checklistItemCompleted' && (
+                    <p className="sfo-hint" style={{ margin: 0 }}>
+                      Dispara ao marcar qualquer item da checklist (ou apenas itens que contenham um dos termos
+                      separados por vírgula).
+                    </p>
+                  )}
+
+                  {(rule.trigger.type === 'memberAdded' || rule.trigger.type === 'memberRemoved') && (
+                    <p className="sfo-hint" style={{ margin: 0 }}>
+                      Detectado quando um responsável é adicionado ou removido no Trello durante a
+                      sincronização.
+                    </p>
+                  )}
+
+                  {(rule.trigger.type === 'processLinked' || rule.trigger.type === 'processUnlinked') && (
+                    <p className="sfo-hint" style={{ margin: 0 }}>
+                      Dispara ao vincular ou desvincular um processo SEI no cartão (pelo SEI Flow ou na
+                      descrição no Trello).
                     </p>
                   )}
 

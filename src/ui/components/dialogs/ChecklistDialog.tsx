@@ -139,11 +139,15 @@ export function ChecklistDialog({
           : checklist,
       ),
     );
+    const targetItem = checklists
+      .find((checklist) => checklist.id === checklistId)
+      ?.checkItems.find((item) => item.id === itemId);
     try {
       await callRpc('trello:update-check-item', {
         cardId: card.id,
         checkItemId: itemId,
         state: next,
+        itemName: targetItem?.name,
       });
       await refreshCard();
     } catch (cause) {

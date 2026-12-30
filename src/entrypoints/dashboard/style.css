@@ -3413,6 +3413,42 @@
   color: var(--accent);
 }
 
+.sdo-list-more {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.sdo-list-more__btn,
+.sdo-list-more__all {
+  min-height: 34px;
+  padding: 6px 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sdo-list-more__all {
+  border-style: solid;
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.sdo-list-more__btn:hover,
+.sdo-list-more__all:hover {
+  border-color: var(--accent);
+  background: var(--surface);
+  color: var(--accent);
+}
+
 .sdo-version--btn {
   gap: 5px;
   cursor: pointer;

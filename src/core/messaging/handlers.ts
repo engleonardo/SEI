@@ -654,8 +654,8 @@ const handlers = {
   'trello:checklists': ({ cardId, fresh }) => repository.getChecklists(cardId, fresh),
   'trello:create-checklist': ({ cardId, name }) => repository.createChecklist(cardId, name),
   'trello:add-check-item': ({ checklistId, name }) => repository.addCheckItem(checklistId, name),
-  'trello:update-check-item': async ({ cardId, checkItemId, state, name, pos }) => {
-    await repository.updateCheckItem(cardId, checkItemId, { state, name, pos });
+  'trello:update-check-item': async ({ cardId, checkItemId, state, name, pos, itemName }) => {
+    await repository.updateCheckItem(cardId, checkItemId, { state, name, pos, itemName });
     return undefined;
   },
   'trello:delete-check-item': async ({ checklistId, checkItemId }) => {

@@ -56,6 +56,10 @@ export function seiMarkerRuleKey(
   return `sei-marker:${processNumber}|${markerSignature}|${cardId}|${ruleId}`;
 }
 
+export function checkItemRuleKey(cardId: string, checkItemId: string): string {
+  return `checkitem:${cardId}|${checkItemId}`;
+}
+
 function sanitizeLedger(value: unknown): Ledger {
   if (!value || typeof value !== 'object') return {};
   const result: Ledger = {};

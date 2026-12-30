@@ -55,6 +55,7 @@ import {
 } from '../domain/rules';
 import { dropRuleRun, getRuleRuns, pushRuleRun } from '../storage/rule-runs';
 import {
+  checkItemRuleKey,
   dueRuleKey,
   getFiredRuleKeys,
   markRulesFired,
@@ -891,10 +892,67 @@ export class TrelloRepository {
       }
     }
 
+    if (previous.idMembers !== undefined) {
+      const previousMembers = new Set(previous.idMembers);
+      const currentMembers = new Set(card.idMembers ?? []);
+      for (const memberId of currentMembers) {
+        if (!previousMembers.has(memberId)) {
+          events.push({ kind: 'memberAdded', memberId });
+        }
+      }
+      for (const memberId of previousMembers) {
+        if (!currentMembers.has(memberId)) {
+          events.push({ kind: 'memberRemoved', memberId });
+        }
+      }
+    }
+
+    if (
+      previous.attachmentCount !== undefined &&
+      (card.attachmentCount ?? 0) > previous.attachmentCount
+    ) {
+      events.push({ kind: 'attachmentAdded' });
+    }
+
+    if (previous.links !== undefined) {
+      const previousLinks = new Set(previous.links);
+      const currentLinks = new Set(card.links);
+      const addedLink = Array.from(currentLinks).some((link) => !previousLinks.has(link));
+      const removedLink = Array.from(previousLinks).some((link) => !currentLinks.has(link));
+      if (addedLink) events.push({ kind: 'processLinked' });
+      if (removedLink) events.push({ kind: 'processUnlinked' });
+    }
+
     const prevItems = previous.checklistItems ?? 0;
     const prevChecked = previous.checklistChecked ?? 0;
     const curItems = card.checklistItems ?? 0;
     const curChecked = card.checklistChecked ?? 0;
+    const newItemKeys: string[] = [];
+    if (previous.checklistChecked !== undefined && curChecked > prevChecked) {
+      const hasItemRule = (await getRules()).some(
+        (rule) =>
+          rule.enabled &&
+          rule.boardId === card.idBoard &&
+          rule.trigger.type === 'checklistItemCompleted',
+      );
+      if (hasItemRule) {
+        try {
+          const checklists = await this.getChecklists(card.id, true);
+          const fired = await getFiredRuleKeys();
+          for (const checklist of checklists) {
+            for (const item of checklist.checkItems ?? []) {
+              if (item.state !== 'complete') continue;
+              const key = checkItemRuleKey(card.id, item.id);
+              if (fired.has(key)) continue;
+              newItemKeys.push(key);
+              events.push({ kind: 'checklistItemCompleted', checkItemName: item.name });
+            }
+          }
+        } catch {
+          // falha ao ler checklists não bloqueia os demais eventos remotos
+        }
+      }
+    }
     const wasChecklistDone = prevItems > 0 && prevChecked >= prevItems;
     const isChecklistDone = curItems > 0 && curChecked >= curItems;
     if (previous.checklistItems !== undefined && !wasChecklistDone && isChecklistDone) {
@@ -904,8 +962,13 @@ export class TrelloRepository {
       events.push({ kind: 'dueDateChanged' });
     }
 
-    if (events.length === 0) return card;
-    return this.applyRuleEvents(card, events);
+    if (events.length === 0) {
+      if (newItemKeys.length > 0) await markRulesFired(newItemKeys);
+      return card;
+    }
+    const updated = await this.applyRuleEvents(card, events);
+    if (newItemKeys.length > 0) await markRulesFired(newItemKeys);
+    return updated;
   }
 
   private createRunCollectors() {
@@ -1105,7 +1168,13 @@ export class TrelloRepository {
     for (const rule of rules) {
       if (applied.has(rule.id)) continue;
       if (!rule.boardId || current.idBoard !== rule.boardId) continue;
-      if (rule.requiresSeiLink !== false && current.links.length === 0) continue;
+      if (
+        rule.requiresSeiLink !== false &&
+        current.links.length === 0 &&
+        !(!force && rule.trigger.type === 'processUnlinked')
+      ) {
+        continue;
+      }
       if (only && rule.id !== only) continue;
       const evalContext = this.buildEvalContext(current, catalog, { now: options.now });
       if (!force && !ruleMatches(rule, event, current, evalContext)) continue;
@@ -1737,7 +1806,10 @@ export class TrelloRepository {
       detail: boardOk ? 'Cartão está no quadro da regra' : 'Cartão está em outro quadro',
     });
 
-    const seiOk = rule.requiresSeiLink === false || card.links.length > 0;
+    const seiOk =
+      rule.requiresSeiLink === false ||
+      card.links.length > 0 ||
+      rule.trigger.type === 'processUnlinked';
     reasons.push({
       id: 'seiLink',
       label: 'Vínculo SEI',
@@ -1756,9 +1828,13 @@ export class TrelloRepository {
       detail:
         rule.trigger.type === 'created'
           ? 'Gatilhos de criação só disparam ao criar novos cartões'
-          : triggerMatches
-            ? 'Cartão atende à condição atual do gatilho'
-            : 'Cartão não está na condição atual do gatilho',
+          : rule.trigger.type === 'leaveList' ||
+              rule.trigger.type === 'processUnlinked' ||
+              rule.trigger.type === 'checklistItemCompleted'
+            ? 'Gatilhos de evento instantâneo só disparam no momento da ação'
+            : triggerMatches
+              ? 'Cartão atende à condição atual do gatilho'
+              : 'Cartão não está na condição atual do gatilho',
     });
 
     const wouldChange = ruleWouldChange(rule, card, now);
@@ -2499,7 +2575,12 @@ export class TrelloRepository {
         await this.client.put(`/cards/${cardId}`, {
           desc: addLink(current.desc, processNumber),
         });
-        const card = await this.getCard(cardId, true);
+        let card = await this.getCard(cardId, true);
+        try {
+          card = await this.runRules(card, { kind: 'processLinked' });
+        } catch {
+          // falha na regra não impede a vinculação do cartão
+        }
         return { cardId, status: 'linked' as const, card };
       } catch (error) {
         return {
@@ -2551,7 +2632,12 @@ export class TrelloRepository {
         const links = [...newLinks, ...existing];
         const desc = renderLinks(current.desc, links);
         await this.client.put(`/cards/${cardId}`, { desc });
-        const card = await this.getCard(cardId, true);
+        let card = await this.getCard(cardId, true);
+        try {
+          card = await this.runRules(card, { kind: 'processLinked' });
+        } catch {
+          // falha na regra não impede a vinculação do cartão
+        }
         return { cardId, status: 'linked' as const, card };
       } catch (error) {
         return {
@@ -2585,7 +2671,12 @@ export class TrelloRepository {
     await this.client.put(`/cards/${cardId}`, {
       desc: removeLink(current.desc, processNumber),
     });
-    const updated = await this.getCard(cardId, true);
+    let updated = await this.getCard(cardId, true);
+    try {
+      updated = await this.runRules(updated, { kind: 'processUnlinked' });
+    } catch {
+      // falha na regra não impede a desvinculação do cartão
+    }
     await mergeSyncSnapshot([updated]);
     await this.forgetCardFromProcess(cardId, processNumber);
     await this.rememberProcessCards([updated]);
@@ -2710,6 +2801,14 @@ export class TrelloRepository {
       name: name?.trim() || undefined,
     });
     await invalidateCardBadges(cardId);
+    try {
+      let card = await this.getCard(cardId, true);
+      card = await this.runRules(card, { kind: 'attachmentAdded' });
+      await mergeSyncSnapshot([card]);
+      await patchCardInCaches(card);
+    } catch {
+      // falha na avaliação da regra não impede o anexo
+    }
     return attachment;
   }
 
@@ -2725,6 +2824,14 @@ export class TrelloRepository {
       mimeType,
     });
     await invalidateCardBadges(cardId);
+    try {
+      let card = await this.getCard(cardId, true);
+      card = await this.runRules(card, { kind: 'attachmentAdded' });
+      await mergeSyncSnapshot([card]);
+      await patchCardInCaches(card);
+    } catch {
+      // falha na avaliação da regra não impede o anexo
+    }
     return attachment;
   }
 
@@ -3017,23 +3124,35 @@ export class TrelloRepository {
   async updateCheckItem(
     cardId: string,
     checkItemId: string,
-    patch: { state?: 'complete' | 'incomplete'; name?: string; pos?: number },
+    patch: { state?: 'complete' | 'incomplete'; name?: string; pos?: number; itemName?: string },
   ): Promise<void> {
     const body: Record<string, string | number> = {};
     if (patch.state) body.state = patch.state;
     if (typeof patch.name === 'string' && patch.name.trim()) body.name = patch.name.trim();
     if (typeof patch.pos === 'number' && Number.isFinite(patch.pos)) body.pos = patch.pos;
     if (Object.keys(body).length === 0) return;
-    await this.client.put(`/cards/${cardId}/checkItem/${checkItemId}`, body);
+    const updatedItem = await this.client.put<{ id?: string; name?: string } | undefined>(
+      `/cards/${cardId}/checkItem/${checkItemId}`,
+      body,
+    );
     await Promise.all([invalidateCardBadges(cardId), cacheDelete(`checklists:${cardId}`)]);
     if (patch.state === 'complete') {
       try {
+        const completedName = updatedItem?.name ?? patch.itemName ?? patch.name;
+        await markRulesFired([checkItemRuleKey(cardId, checkItemId)]);
         let card = await this.getCard(cardId, true);
-        if ((card.checklistItems ?? 0) > 0 && (card.checklistChecked ?? 0) >= (card.checklistItems ?? 0)) {
-          card = await this.runRules(card, { kind: 'checklistCompleted' });
-          await mergeSyncSnapshot([card]);
-          await patchCardInCaches(card);
+        const events: RuleEvent[] = [
+          { kind: 'checklistItemCompleted', checkItemName: completedName },
+        ];
+        if (
+          (card.checklistItems ?? 0) > 0 &&
+          (card.checklistChecked ?? 0) >= (card.checklistItems ?? 0)
+        ) {
+          events.push({ kind: 'checklistCompleted' });
         }
+        card = await this.applyRuleEvents(card, events);
+        await mergeSyncSnapshot([card]);
+        await patchCardInCaches(card);
       } catch {
         // falha na avaliação da regra não impede marcar o item como concluído
       }

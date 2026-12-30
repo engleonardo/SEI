@@ -21,8 +21,8 @@ import { buildCandidatesFromCatalog } from '../../core/import/bulk-import';
 import type { UpdateStatus } from '../../core/updates/checker';
 import { ActivationCard } from './ActivationCard';
 import { BoardPicker } from './BoardPicker';
-import { DashboardCard } from './DashboardCard';
 import { KanbanBoard, loadCollapsedColumns, saveCollapsedColumns } from './KanbanBoard';
+import { ListView } from './ListView';
 import { DashboardFilters, type LabelFilterOption, type TypeFilterOption } from './DashboardFilters';
 import { downloadCardsCsv } from './export-csv';
 import {
@@ -1994,44 +1994,18 @@ function Dashboard() {
               }}
             />
           ) : (
-            orderedGroups.map((group) => {
-              const boardIds = new Set(
-                group.cards.map((card) => card.idBoard || card.board?.id).filter(Boolean),
-              );
-              const groupBoardId =
-                boardIds.size === 1 ? Array.from(boardIds)[0] : undefined;
-              const dotColor = groupBoardId ? settings?.boardColors?.[groupBoardId] : undefined;
-              return (
-              <section key={group.key} className="sdo-section">
-                {group.title && (
-                  <h2>
-                    <span
-                      className={`sdo-dot sdo-dot--${group.tone ?? 'accent'}`}
-                      style={dotColor ? { background: dotColor, color: dotColor } : undefined}
-                    />
-                    {group.title}
-                    <span className="sdo-count">{group.cards.length}</span>
-                    {group.subtitle && <span className="sdo-section__subtitle">{group.subtitle}</span>}
-                  </h2>
-                )}
-                <div className="sdo-list">
-                  {group.cards.map((card) => (
-                    <DashboardCard
-                      key={`${group.key}:${card.id}`}
-                      card={card}
-                      catalog={catalog}
-                      pinned={pinned.has(card.id)}
-                      onChanged={handleChanged}
-                      onRemoved={handleRemoved}
-                      onToggleLabel={handleToggleLabel}
-                      onProcessesRead={handleProcessesRead}
-                      onTogglePin={togglePin}
-                    />
-                  ))}
-                </div>
-              </section>
-              );
-            })
+            <ListView
+              groups={orderedGroups}
+              catalog={catalog}
+              pinned={pinned}
+              boardColors={settings?.boardColors}
+              resetKey={JSON.stringify(filters)}
+              onChanged={handleChanged}
+              onRemoved={handleRemoved}
+              onToggleLabel={handleToggleLabel}
+              onProcessesRead={handleProcessesRead}
+              onTogglePin={togglePin}
+            />
           )}
         </>
       )}

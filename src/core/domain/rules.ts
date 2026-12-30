@@ -8,9 +8,15 @@ export type RuleTriggerType =
   | 'seiUpdated'
   | 'seiAssigned'
   | 'seiMarkerAdded'
+  | 'processLinked'
+  | 'processUnlinked'
   | 'labelAdded'
   | 'labelRemoved'
+  | 'memberAdded'
+  | 'memberRemoved'
+  | 'checklistItemCompleted'
   | 'checklistCompleted'
+  | 'attachmentAdded'
   | 'dueDateChanged'
   | 'dueSoon'
   | 'overdue'
@@ -42,6 +48,10 @@ export interface RuleTrigger {
   listIds?: string[];
   /** Etiqueta específica para `labelAdded`/`labelRemoved` (vazio = qualquer etiqueta). */
   triggerLabelId?: string;
+  /** Membro específico para `memberAdded`/`memberRemoved` (vazio = qualquer membro). */
+  triggerMemberId?: string;
+  /** Substrings separadas por vírgula para `checklistItemCompleted` (vazio = qualquer item). */
+  checkItemText?: string;
   /** Dias de antecedência para o gatilho `dueSoon` (padrão 2). */
   dueWithinDays?: number;
   /** Dias sem atividade para o gatilho `staleDays` (padrão 7). */
@@ -167,9 +177,15 @@ export const RULE_TRIGGER_LABELS: Record<RuleTriggerType, string> = {
   seiUpdated: 'Quando o processo SEI for atualizado',
   seiAssigned: 'Quando a atribuição mudar no SEI',
   seiMarkerAdded: 'Quando um marcador for adicionado no SEI',
+  processLinked: 'Ao vincular processo SEI',
+  processUnlinked: 'Ao desvincular processo SEI',
   labelAdded: 'Ao adicionar etiqueta',
   labelRemoved: 'Ao remover etiqueta',
+  memberAdded: 'Ao adicionar responsável',
+  memberRemoved: 'Ao remover responsável',
+  checklistItemCompleted: 'Ao concluir item de checklist',
   checklistCompleted: 'Ao concluir checklist inteira',
+  attachmentAdded: 'Ao adicionar anexo',
   dueDateChanged: 'Quando o prazo for definido ou alterado',
   dueSoon: 'Quando o prazo estiver próximo',
   overdue: 'Quando o cartão vencer',
@@ -778,9 +794,15 @@ export interface RuleEvent {
     | 'seiUpdated'
     | 'seiAssigned'
     | 'seiMarkerAdded'
+    | 'processLinked'
+    | 'processUnlinked'
     | 'labelAdded'
     | 'labelRemoved'
+    | 'memberAdded'
+    | 'memberRemoved'
+    | 'checklistItemCompleted'
     | 'checklistCompleted'
+    | 'attachmentAdded'
     | 'dueDateChanged'
     | 'dueSoon'
     | 'overdue'
@@ -788,6 +810,8 @@ export interface RuleEvent {
   fromListId?: string | null;
   toListId?: string | null;
   labelId?: string | null;
+  memberId?: string | null;
+  checkItemName?: string;
 }
 
 export interface RuleProcessMeta {
@@ -1272,7 +1296,13 @@ export function ruleMatches(
   context: RuleEvalContext = {},
 ): boolean {
   if (!rule.enabled) return false;
-  if (rule.requiresSeiLink !== false && card.links.length === 0) return false;
+  if (
+    rule.requiresSeiLink !== false &&
+    card.links.length === 0 &&
+    rule.trigger.type !== 'processUnlinked'
+  ) {
+    return false;
+  }
   if (!rule.boardId || card.idBoard !== rule.boardId) return false;
   if (ruleIssue(rule)) return false;
   if (!evaluateRuleConditions(rule, card, context).passed) return false;
@@ -1308,6 +1338,10 @@ export function ruleMatches(
       return event.kind === 'seiAssigned' && matchesListFilter(rule, card.idList);
     case 'seiMarkerAdded':
       return event.kind === 'seiMarkerAdded' && matchesListFilter(rule, card.idList);
+    case 'processLinked':
+      return event.kind === 'processLinked' && matchesListFilter(rule, card.idList);
+    case 'processUnlinked':
+      return event.kind === 'processUnlinked' && matchesListFilter(rule, card.idList);
     case 'labelAdded':
       return (
         event.kind === 'labelAdded' &&
@@ -1320,8 +1354,31 @@ export function ruleMatches(
         matchesListFilter(rule, card.idList) &&
         (!rule.trigger.triggerLabelId || event.labelId === rule.trigger.triggerLabelId)
       );
+    case 'memberAdded':
+      return (
+        event.kind === 'memberAdded' &&
+        matchesListFilter(rule, card.idList) &&
+        (!rule.trigger.triggerMemberId || event.memberId === rule.trigger.triggerMemberId)
+      );
+    case 'memberRemoved':
+      return (
+        event.kind === 'memberRemoved' &&
+        matchesListFilter(rule, card.idList) &&
+        (!rule.trigger.triggerMemberId || event.memberId === rule.trigger.triggerMemberId)
+      );
+    case 'checklistItemCompleted': {
+      if (event.kind !== 'checklistItemCompleted' || !matchesListFilter(rule, card.idList)) {
+        return false;
+      }
+      const terms = splitTerms(rule.trigger.checkItemText);
+      if (terms.length === 0) return true;
+      const name = normalizeText(event.checkItemName);
+      return Boolean(name) && terms.some((term) => name.includes(term));
+    }
     case 'checklistCompleted':
       return event.kind === 'checklistCompleted' && matchesListFilter(rule, card.idList);
+    case 'attachmentAdded':
+      return event.kind === 'attachmentAdded' && matchesListFilter(rule, card.idList);
     case 'dueDateChanged':
       return event.kind === 'dueDateChanged' && matchesListFilter(rule, card.idList);
     case 'dueSoon':
@@ -1732,6 +1789,8 @@ export function ruleAppliesNow(
   switch (rule.trigger.type) {
     case 'created':
     case 'leaveList':
+    case 'processUnlinked':
+    case 'checklistItemCompleted':
       return false;
     case 'completed':
       return card.dueComplete && matchesListFilter(rule, card.idList);
@@ -1753,6 +1812,8 @@ export function ruleAppliesNow(
         (options.processRecords ?? []).some((record) => (record.markers?.length ?? 0) > 0) &&
         matchesListFilter(rule, card.idList)
       );
+    case 'processLinked':
+      return card.links.length > 0 && matchesListFilter(rule, card.idList);
     case 'labelAdded':
       return (
         matchesListFilter(rule, card.idList) &&
@@ -1767,12 +1828,28 @@ export function ruleAppliesNow(
           ? !(card.labels ?? []).some((label) => label.id === rule.trigger.triggerLabelId)
           : true)
       );
+    case 'memberAdded':
+      return (
+        matchesListFilter(rule, card.idList) &&
+        (rule.trigger.triggerMemberId
+          ? (card.idMembers ?? []).includes(rule.trigger.triggerMemberId)
+          : (card.idMembers ?? []).length > 0)
+      );
+    case 'memberRemoved':
+      return (
+        matchesListFilter(rule, card.idList) &&
+        (rule.trigger.triggerMemberId
+          ? !(card.idMembers ?? []).includes(rule.trigger.triggerMemberId)
+          : true)
+      );
     case 'checklistCompleted':
       return (
         matchesListFilter(rule, card.idList) &&
         (card.checklistItems ?? 0) > 0 &&
         (card.checklistChecked ?? 0) >= (card.checklistItems ?? 0)
       );
+    case 'attachmentAdded':
+      return matchesListFilter(rule, card.idList) && (card.attachmentCount ?? 0) > 0;
     case 'dueDateChanged':
       return Boolean(card.due) && matchesListFilter(rule, card.idList);
     case 'dueSoon':

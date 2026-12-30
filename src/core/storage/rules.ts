@@ -66,9 +66,15 @@ const TRIGGER_TYPES: ReadonlySet<RuleTriggerType> = new Set([
   'seiUpdated',
   'seiAssigned',
   'seiMarkerAdded',
+  'processLinked',
+  'processUnlinked',
   'labelAdded',
   'labelRemoved',
+  'memberAdded',
+  'memberRemoved',
+  'checklistItemCompleted',
   'checklistCompleted',
+  'attachmentAdded',
   'dueDateChanged',
   'dueSoon',
   'overdue',
@@ -81,6 +87,8 @@ const KNOWN_TRIGGER_KEYS = new Set([
   'listId',
   'listIds',
   'triggerLabelId',
+  'triggerMemberId',
+  'checkItemText',
   'dueWithinDays',
   'staleDays',
   'matchMode',
@@ -291,6 +299,11 @@ function sanitizeRule(value: unknown): Rule | null {
         typeof trigger.triggerLabelId === 'string' && trigger.triggerLabelId.trim()
           ? trigger.triggerLabelId.trim()
           : undefined,
+      triggerMemberId:
+        typeof trigger.triggerMemberId === 'string' && trigger.triggerMemberId.trim()
+          ? trigger.triggerMemberId.trim()
+          : undefined,
+      checkItemText: sanitizeOptionalText(trigger.checkItemText, 400),
       dueWithinDays,
       staleDays,
       matchMode:
